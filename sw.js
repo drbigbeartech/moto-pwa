@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moto-zw-v4';
+const CACHE_NAME = 'moto-zw-v5';
 const CORE_ASSETS = [
   './',
   './index.html',

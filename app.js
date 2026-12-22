@@ -8,6 +8,8 @@
   const DATA = window.MOTO_DATA;
   const STORAGE_KEY = 'moto_zw_state_v1';
 
+  const BASE_ITEMS = structuredClone(DATA.items);
+
   const defaultState = {
     route: 'home',
     currency: 'USD',
@@ -17,6 +19,10 @@
     tickets: DATA.seedTickets.map((t) => ({ ...t })),
     orders: DATA.seedOrders.map((o) => ({ ...o })),
     soldOutIds: [],
+    customItems: [],
+    itemOverrides: {},
+    deletedIds: [],
+    rateZiG: DATA.rateZiG,
     installDismissed: false,
     hasPlacedOrder: false
   };
@@ -24,6 +30,26 @@
   let state = loadState();
   let deferredInstallPrompt = null;
   let toastTimer = null;
+
+  function applyCatalogState() {
+    if (typeof state.rateZiG === 'number' && state.rateZiG > 0) {
+      DATA.rateZiG = state.rateZiG;
+    }
+    const merged = [];
+    const seen = new Set();
+    BASE_ITEMS.forEach((base) => {
+      if ((state.deletedIds || []).includes(base.id)) return;
+      const ov = (state.itemOverrides || {})[base.id];
+      merged.push(ov ? { ...base, ...ov } : { ...base });
+      seen.add(base.id);
+    });
+    (state.customItems || []).forEach((ci) => {
+      if (!ci || !ci.id || seen.has(ci.id) || (state.deletedIds || []).includes(ci.id)) return;
+      merged.unshift({ ...ci });
+      seen.add(ci.id);
+    });
+    DATA.items = merged;
+  }
 
   function loadState() {
     try {
@@ -35,6 +61,8 @@
       return structuredClone(defaultState);
     }
   }
+
+  applyCatalogState();
 
   function saveState() {
     try {
@@ -706,7 +734,8 @@
             <button class="btn-inv-outline" id="btn-owner-scanner">GATE SCANNER</button>
             <button class="btn-inv-outline" id="btn-owner-inventory">STOCK &amp; ORDERS</button>
           </div>
-          ${isAdmin ? `<button class="btn-accent" id="btn-seed-catalog" style="width:100%;">SYNC CATALOG TO FIRESTORE</button>` : ''}
+          <button class="btn-accent" id="btn-owner-new-item" style="width:100%;">+ NEW DROP / EVENT</button>
+          ${isAdmin ? `<button class="btn-inv-outline" id="btn-seed-catalog" style="width:100%;">SYNC CATALOG TO FIRESTORE</button>` : ''}
         </section>
       </div>
     `;
@@ -728,6 +757,7 @@
     });
     el.querySelector('#btn-owner-scanner').addEventListener('click', () => openScannerModal(''));
     el.querySelector('#btn-owner-inventory').addEventListener('click', openInventoryModal);
+    el.querySelector('#btn-owner-new-item').addEventListener('click', () => openItemEditorModal(null));
   }
 
   async function handleSignIn() {
@@ -1469,26 +1499,304 @@
     if (prefillCode) runScan(prefillCode);
   }
 
+  function openItemEditorModal(existingItemId) {
+    const existing = existingItemId ? DATA.items.find((i) => i.id === existingItemId) : null;
+    const isEdit = Boolean(existing);
+
+    const presetImages = [
+      { label: 'Jacket', src: './assets/fashion-jacket.jpg' },
+      { label: 'Dress', src: './assets/fashion-dress.jpg' },
+      { label: 'Sneakers', src: './assets/fashion-sneakers.jpg' },
+      { label: 'Shirt', src: './assets/fashion-linen.jpg' },
+      { label: 'Cap/Tote', src: './assets/fashion-cap.jpg' },
+      { label: 'Oud', src: './assets/perfume-oud.jpg' },
+      { label: 'Dark Scent', src: './assets/perfume-smoke.jpg' },
+      { label: 'Decants', src: './assets/perfume-decant.jpg' },
+      { label: 'Courtyard', src: './assets/hero-concert.jpg' },
+      { label: 'Rooftop', src: './assets/event-rooftop.jpg' }
+    ];
+
+    let draft = existing
+      ? structuredClone(existing)
+      : {
+          id: '',
+          kind: 'fashion',
+          category: 'fashion',
+          sku: `FSH-${Math.floor(100 + Math.random() * 899)}`,
+          title: '',
+          subtitle: '',
+          image: './assets/fashion-jacket.jpg',
+          tag: 'NEW DROP',
+          tagTone: 'accent',
+          priceUsd: 40,
+          stock: 10,
+          description: '',
+          sizes: ['S', 'M', 'L', 'XL'],
+          colors: ['Charcoal'],
+          fitNote: 'True to size.',
+          volumes: [
+            { label: '10ml Decant', priceUsd: 18 },
+            { label: '50ml Bottle', priceUsd: 68 }
+          ],
+          notes: { top: 'Bergamot', heart: 'Cedar', base: 'Amber' },
+          authenticity: 'Authentic Sealed / Verified Decant',
+          longevity: 90,
+          dateLabel: 'FRI 15 JAN',
+          month: 'JAN',
+          day: '15',
+          time: '18:00 — LATE',
+          venue: 'Harare, Zimbabwe',
+          tiers: [
+            { id: 'ga', label: 'General Access', priceUsd: 20, remaining: 50 },
+            { id: 'vip', label: 'VIP Deck', priceUsd: 45, remaining: 15 }
+          ]
+        };
+
+    const render = () => {
+      const volText = (draft.volumes || []).map((v) => `${v.label}:${v.priceUsd}`).join(', ');
+      const tierText = (draft.tiers || []).map((t) => `${t.label}:${t.priceUsd}:${t.remaining}`).join(', ');
+
+      openModal(`
+        <div class="sheet-top">
+          <span class="mono-label">${isEdit ? 'EDIT ITEM / EVENT' : 'NEW DROP / EVENT'}</span>
+          <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
+        </div>
+        <div class="sheet-body" style="gap:10px;">
+          <div class="field-stack">
+            <label class="option-group-label" for="cms-kind">Category</label>
+            <select id="cms-kind" class="field-select" ${isEdit ? 'disabled' : ''}>
+              <option value="fashion" ${draft.kind === 'fashion' ? 'selected' : ''}>Fashion</option>
+              <option value="perfume" ${draft.kind === 'perfume' ? 'selected' : ''}>Perfume / Decant</option>
+              <option value="ticket" ${draft.kind === 'ticket' ? 'selected' : ''}>Concert Ticket</option>
+            </select>
+          </div>
+          <div class="field-stack">
+            <label class="option-group-label" for="cms-title">Title</label>
+            <input id="cms-title" class="field-input" type="text" placeholder="e.g. Heavyweight Boxy Tee" value="${escapeHtml(draft.title)}" />
+          </div>
+          <div class="field-stack">
+            <label class="option-group-label" for="cms-subtitle">Subtitle</label>
+            <input id="cms-subtitle" class="field-input" type="text" placeholder="Short tagline" value="${escapeHtml(draft.subtitle || '')}" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-price">Price (USD)</label>
+              <input id="cms-price" class="field-input mono-val" type="number" step="0.5" min="1" value="${escapeHtml(draft.priceUsd)}" />
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-stock">Stock Qty</label>
+              <input id="cms-stock" class="field-input mono-val" type="number" min="0" value="${escapeHtml(draft.stock ?? 10)}" />
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-sku">SKU</label>
+              <input id="cms-sku" class="field-input mono-val" type="text" value="${escapeHtml(draft.sku)}" />
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-tag">Badge Tag</label>
+              <input id="cms-tag" class="field-input mono-val" type="text" placeholder="NEW DROP" value="${escapeHtml(draft.tag || '')}" />
+            </div>
+          </div>
+          <div class="field-stack">
+            <label class="option-group-label" for="cms-image">Image URL (or pick preset below)</label>
+            <input id="cms-image" class="field-input mono-val" style="font-size:0.74rem;" type="text" value="${escapeHtml(draft.image)}" />
+            <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">
+              ${presetImages.map((p) => `<button type="button" class="opt-btn ${draft.image === p.src ? 'is-active' : ''}" data-preset-img="${p.src}" style="padding:4px 7px;font-size:0.58rem;">${p.label}</button>`).join('')}
+            </div>
+          </div>
+
+          ${draft.kind === 'fashion' ? `
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-sizes">Sizes (comma separated)</label>
+              <input id="cms-sizes" class="field-input mono-val" type="text" value="${escapeHtml((draft.sizes || []).join(', '))}" />
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-colors">Colors (comma separated)</label>
+              <input id="cms-colors" class="field-input" type="text" value="${escapeHtml((draft.colors || []).join(', '))}" />
+            </div>
+          ` : ''}
+
+          ${draft.kind === 'perfume' ? `
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-vols">Volumes (Label:USD, comma separated)</label>
+              <input id="cms-vols" class="field-input mono-val" style="font-size:0.74rem;" type="text" value="${escapeHtml(volText)}" />
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-notes">Notes (Top / Heart / Base)</label>
+              <input id="cms-notes" class="field-input" type="text" value="${escapeHtml(`${draft.notes?.top || ''} / ${draft.notes?.heart || ''} / ${draft.notes?.base || ''}`)}" />
+            </div>
+          ` : ''}
+
+          ${draft.kind === 'ticket' ? `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="field-stack">
+                <label class="option-group-label" for="cms-date">Date (e.g. FRI 15 JAN)</label>
+                <input id="cms-date" class="field-input mono-val" type="text" value="${escapeHtml(draft.dateLabel || '')}" />
+              </div>
+              <div class="field-stack">
+                <label class="option-group-label" for="cms-time">Time</label>
+                <input id="cms-time" class="field-input mono-val" type="text" value="${escapeHtml(draft.time || '')}" />
+              </div>
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-venue">Venue</label>
+              <input id="cms-venue" class="field-input" type="text" value="${escapeHtml(draft.venue || '')}" />
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="cms-tiers">Tiers (Name:USD:Qty, comma separated)</label>
+              <input id="cms-tiers" class="field-input mono-val" style="font-size:0.74rem;" type="text" value="${escapeHtml(tierText)}" />
+            </div>
+          ` : ''}
+
+          <div class="field-stack">
+            <label class="option-group-label" for="cms-desc">Description</label>
+            <textarea id="cms-desc" class="field-input" rows="2" placeholder="Describe the fit, scent, or lineup…">${escapeHtml(draft.description || '')}</textarea>
+          </div>
+
+          <button class="btn-accent" id="btn-cms-save" style="width:100%;">${isEdit ? 'SAVE CHANGES' : 'PUBLISH TO STORE'}</button>
+          ${isEdit ? `<button class="btn-outline" id="btn-cms-delete" style="width:100%;color:var(--accent);border-color:var(--accent);">DELETE ITEM</button>` : ''}
+        </div>
+      `);
+
+      const panel = document.getElementById('modal-panel');
+      const syncCommon = () => {
+        draft.title = panel.querySelector('#cms-title').value.trim();
+        draft.subtitle = panel.querySelector('#cms-subtitle').value.trim();
+        draft.priceUsd = Number(panel.querySelector('#cms-price').value) || 0;
+        draft.stock = Number(panel.querySelector('#cms-stock').value) || 0;
+        draft.sku = panel.querySelector('#cms-sku').value.trim().toUpperCase() || draft.sku;
+        draft.tag = panel.querySelector('#cms-tag').value.trim().toUpperCase();
+        draft.image = panel.querySelector('#cms-image').value.trim() || './assets/fashion-jacket.jpg';
+        draft.description = panel.querySelector('#cms-desc').value.trim();
+      };
+
+      panel.querySelector('#cms-kind')?.addEventListener('change', (e) => {
+        syncCommon();
+        draft.kind = e.target.value;
+        draft.category = draft.kind === 'fashion' ? 'fashion' : draft.kind === 'perfume' ? 'perfumes' : 'tickets';
+        draft.sku = `${draft.kind === 'fashion' ? 'FSH' : draft.kind === 'perfume' ? 'PRF' : 'TKT'}-${Math.floor(100 + Math.random() * 899)}`;
+        render();
+      });
+
+      panel.querySelectorAll('[data-preset-img]').forEach((b) => {
+        b.addEventListener('click', () => {
+          syncCommon();
+          draft.image = b.dataset.presetImg;
+          render();
+        });
+      });
+
+      panel.querySelector('#btn-cms-save').addEventListener('click', () => {
+        syncCommon();
+        if (!draft.title || draft.priceUsd <= 0) {
+          showToast('Enter a title and valid USD price');
+          return;
+        }
+        draft.category = draft.kind === 'fashion' ? 'fashion' : draft.kind === 'perfume' ? 'perfumes' : 'tickets';
+        if (draft.kind === 'fashion') {
+          draft.sizes = (panel.querySelector('#cms-sizes').value || 'S, M, L').split(',').map((s) => s.trim()).filter(Boolean);
+          draft.colors = (panel.querySelector('#cms-colors').value || 'Black').split(',').map((s) => s.trim()).filter(Boolean);
+        } else if (draft.kind === 'perfume') {
+          const parsedVols = panel.querySelector('#cms-vols').value.split(',').map((pair) => {
+            const [lbl, p] = pair.split(':').map((x) => x.trim());
+            return lbl && Number(p) > 0 ? { label: lbl, priceUsd: Number(p) } : null;
+          }).filter(Boolean);
+          if (parsedVols.length > 0) draft.volumes = parsedVols;
+          const [top, heart, base] = (panel.querySelector('#cms-notes').value || '').split('/').map((s) => s.trim());
+          draft.notes = { top: top || 'Fresh Citrus', heart: heart || 'Cedarwood', base: base || 'Amber Musk' };
+        } else if (draft.kind === 'ticket') {
+          draft.dateLabel = panel.querySelector('#cms-date').value.trim().toUpperCase() || 'TBA';
+          const parts = draft.dateLabel.split(/\s+/);
+          draft.day = parts.find((p) => /^\d{1,2}$/.test(p)) || '15';
+          draft.month = parts.find((p) => /^[A-Z]{3}$/.test(p) && !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(p)) || 'JAN';
+          draft.time = panel.querySelector('#cms-time').value.trim() || '18:00 — LATE';
+          draft.venue = panel.querySelector('#cms-venue').value.trim() || 'Harare';
+          const parsedTiers = panel.querySelector('#cms-tiers').value.split(',').map((chunk, i) => {
+            const [lbl, p, rem] = chunk.split(':').map((x) => x.trim());
+            return lbl && Number(p) > 0 ? { id: `tier-${i}`, label: lbl, priceUsd: Number(p), remaining: Number(rem) || 20 } : null;
+          }).filter(Boolean);
+          if (parsedTiers.length > 0) draft.tiers = parsedTiers;
+        }
+
+        if (!isEdit) {
+          const slug = draft.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24);
+          draft.id = `${draft.kind.slice(0, 4)}-${slug}-${Math.floor(10 + Math.random() * 89)}`;
+          state.customItems = [draft, ...(state.customItems || [])];
+        } else {
+          const customIdx = (state.customItems || []).findIndex((c) => c.id === draft.id);
+          if (customIdx >= 0) {
+            state.customItems[customIdx] = draft;
+          } else {
+            state.itemOverrides = state.itemOverrides || {};
+            state.itemOverrides[draft.id] = draft;
+          }
+        }
+
+        applyCatalogState();
+        saveState();
+
+        const fb = window.MOTO_FIREBASE;
+        if (fb?.isAdminUser && fb.isAdminUser()) {
+          fb.saveCatalogItem({ ...draft, soldOut: isSoldOut(draft.id) }).catch((err) => console.error('CMS Firestore save failed:', err));
+        }
+
+        closeModal();
+        renderCurrentView();
+        showToast(isEdit ? `Updated: ${draft.title}` : `Published: ${draft.title}`);
+      });
+
+      panel.querySelector('#btn-cms-delete')?.addEventListener('click', () => {
+        state.customItems = (state.customItems || []).filter((c) => c.id !== draft.id);
+        state.deletedIds = [...new Set([...(state.deletedIds || []), draft.id])];
+        const fb = window.MOTO_FIREBASE;
+        if (fb?.isAdminUser && fb.isAdminUser()) {
+          fb.deleteCatalogItem(draft.id).catch((err) => console.error('Delete failed:', err));
+        }
+        applyCatalogState();
+        saveState();
+        closeModal();
+        renderCurrentView();
+        showToast(`Deleted: ${draft.title}`);
+      });
+    };
+
+    render();
+  }
+
   function openInventoryModal() {
     const render = () => {
       openModal(`
         <div class="sheet-top">
-          <span class="mono-label">STOCK &amp; ORDER DISPATCH</span>
+          <span class="mono-label">STOCK, RATE &amp; DISPATCH</span>
           <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
         </div>
         <div class="sheet-body" style="gap:10px;">
-          <div class="option-group-label" style="margin:0;">Toggle Live Stock</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--rule);background:var(--bg-tint);">
+            <span class="mono-label" style="color:var(--ink);">1 USD → ZiG</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <input id="zig-rate-input" class="field-input mono-val" type="number" step="0.1" min="1" style="width:76px;padding:5px 7px;font-size:0.78rem;" value="${escapeHtml(DATA.rateZiG)}" />
+              <button class="btn-solid-sm" id="btn-save-rate" style="padding:6px 10px;font-size:0.58rem;">SET</button>
+            </div>
+          </div>
+
+          <button class="btn-accent" id="btn-inv-new-item" style="width:100%;">+ NEW DROP / EVENT</button>
+
+          <div class="option-group-label" style="margin:6px 0 0;">Catalog (${DATA.items.length})</div>
           ${DATA.items.map((item) => {
             const sold = isSoldOut(item.id);
             return `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--rule-soft);">
-                <div>
-                  <div style="font-size:0.82rem;font-weight:600;">${escapeHtml(item.title)}</div>
+                <div style="min-width:0;">
+                  <div style="font-size:0.82rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.title)}</div>
                   <div class="mono-label">${escapeHtml(item.sku)} · ${fmtPrice(item.priceUsd)}</div>
                 </div>
-                <button class="${sold ? 'btn-solid-sm' : 'btn-outline'}" data-toggle-sold="${item.id}" style="padding:6px 10px;font-size:0.6rem;">
-                  ${sold ? 'SOLD OUT' : 'IN STOCK'}
-                </button>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <button class="btn-outline" data-edit-item="${item.id}" style="padding:6px 8px;font-size:0.58rem;">EDIT</button>
+                  <button class="${sold ? 'btn-solid-sm' : 'btn-outline'}" data-toggle-sold="${item.id}" style="padding:6px 8px;font-size:0.58rem;">
+                    ${sold ? 'OUT' : 'LIVE'}
+                  </button>
+                </div>
               </div>
             `;
           }).join('')}
@@ -1504,6 +1812,22 @@
       `);
 
       const panel = document.getElementById('modal-panel');
+      panel.querySelector('#btn-save-rate').addEventListener('click', () => {
+        const val = Number(panel.querySelector('#zig-rate-input').value);
+        if (val > 0) {
+          state.rateZiG = val;
+          DATA.rateZiG = val;
+          saveState();
+          renderCurrentView();
+          showToast(`Rate updated: 1 USD = ${val} ZiG`);
+        }
+      });
+
+      panel.querySelector('#btn-inv-new-item').addEventListener('click', () => openItemEditorModal(null));
+      panel.querySelectorAll('[data-edit-item]').forEach((btn) => {
+        btn.addEventListener('click', () => openItemEditorModal(btn.dataset.editItem));
+      });
+
       panel.querySelectorAll('[data-toggle-sold]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const id = btn.dataset.toggleSold;
@@ -1611,11 +1935,49 @@
     if (!fb || fb._initialized) return;
     fb._initialized = true;
 
-    // Pull public catalog soldOut flags without requiring sign-in
+    // Pull public catalog soldOut flags and owner-added items without requiring sign-in
     fb.fetchCatalogSnapshot()
       .then((docs) => {
         if (Array.isArray(docs) && docs.length > 0) {
           state.soldOutIds = docs.filter((d) => d.soldOut === true).map((d) => d.id);
+          docs.forEach((docItem) => {
+            const existsLocal = BASE_ITEMS.some((b) => b.id === docItem.id);
+            if (existsLocal) {
+              state.itemOverrides = state.itemOverrides || {};
+              state.itemOverrides[docItem.id] = {
+                ...(state.itemOverrides[docItem.id] || {}),
+                title: docItem.title,
+                subtitle: docItem.subtitle,
+                priceUsd: docItem.priceUsd,
+                stock: docItem.stock,
+                image: docItem.image
+              };
+            } else if (!(state.customItems || []).some((c) => c.id === docItem.id)) {
+              state.customItems = [
+                {
+                  ...docItem,
+                  tag: 'LIVE DROP',
+                  tagTone: 'accent',
+                  description: docItem.subtitle || '',
+                  sizes: docItem.kind === 'fashion' ? ['S', 'M', 'L', 'XL'] : undefined,
+                  colors: docItem.kind === 'fashion' ? ['Standard'] : undefined,
+                  fitNote: docItem.kind === 'fashion' ? 'True to size.' : undefined,
+                  volumes: docItem.kind === 'perfume' ? [{ label: 'Standard', priceUsd: docItem.priceUsd }] : undefined,
+                  notes: docItem.kind === 'perfume' ? { top: 'Signature', heart: 'Blend', base: 'Warm' } : undefined,
+                  authenticity: docItem.kind === 'perfume' ? 'Authentic Stock' : undefined,
+                  longevity: docItem.kind === 'perfume' ? 90 : undefined,
+                  dateLabel: docItem.kind === 'ticket' ? 'UPCOMING' : undefined,
+                  month: docItem.kind === 'ticket' ? 'NEW' : undefined,
+                  day: docItem.kind === 'ticket' ? '★' : undefined,
+                  time: docItem.kind === 'ticket' ? '18:00 — LATE' : undefined,
+                  venue: docItem.kind === 'ticket' ? 'Harare, Zimbabwe' : undefined,
+                  tiers: docItem.kind === 'ticket' ? [{ id: 'ga', label: 'General Access', priceUsd: docItem.priceUsd, remaining: docItem.stock ?? 20 }] : undefined
+                },
+                ...(state.customItems || [])
+              ];
+            }
+          });
+          applyCatalogState();
           saveState();
           renderCurrentView();
         }

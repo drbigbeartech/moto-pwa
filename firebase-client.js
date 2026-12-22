@@ -18,6 +18,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   onSnapshot,
   query,
   where,
@@ -257,6 +258,35 @@ async function seedCatalog(items) {
   }
 }
 
+async function saveCatalogItem(item) {
+  const payload = {
+    id: String(item.id).slice(0, 80),
+    kind: item.kind,
+    category: item.category,
+    sku: String(item.sku).slice(0, 32),
+    title: String(item.title).slice(0, 160),
+    subtitle: String(item.subtitle || '').slice(0, 200),
+    image: String(item.image).slice(0, 500),
+    priceUsd: Number(item.priceUsd),
+    stock: Number(item.stock ?? 10),
+    soldOut: Boolean(item.soldOut),
+    updatedAt: serverTimestamp()
+  };
+  try {
+    await setDoc(doc(db, 'catalog', payload.id), payload, { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, 'write', `catalog/${payload.id}`);
+  }
+}
+
+async function deleteCatalogItem(itemId) {
+  try {
+    await deleteDoc(doc(db, 'catalog', itemId));
+  } catch (err) {
+    handleFirestoreError(err, 'delete', `catalog/${itemId}`);
+  }
+}
+
 window.MOTO_FIREBASE = {
   db,
   auth,
@@ -272,6 +302,8 @@ window.MOTO_FIREBASE = {
   markTicketUsed,
   updateOrderStatus,
   setCatalogSoldOut,
+  saveCatalogItem,
+  deleteCatalogItem,
   seedCatalog
 };
 
