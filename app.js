@@ -1,0 +1,1344 @@
+/* =====================================================================
+   MOTO. — Interactive PWA Application Logic (Vanilla JS, Offline-First)
+   ===================================================================== */
+
+(function () {
+  'use strict';
+
+  const DATA = window.MOTO_DATA;
+  const STORAGE_KEY = 'moto_zw_state_v1';
+
+  const defaultState = {
+    route: 'home',
+    currency: 'USD',
+    shopFilter: 'all',
+    shopSort: 'featured',
+    bag: [],
+    tickets: DATA.seedTickets.map((t) => ({ ...t })),
+    orders: DATA.seedOrders.map((o) => ({ ...o })),
+    soldOutIds: [],
+    installDismissed: false,
+    hasPlacedOrder: false
+  };
+
+  let state = loadState();
+  let deferredInstallPrompt = null;
+  let toastTimer = null;
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return structuredClone(defaultState);
+      const parsed = JSON.parse(raw);
+      return { ...structuredClone(defaultState), ...parsed };
+    } catch {
+      return structuredClone(defaultState);
+    }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore storage quota edge cases
+    }
+  }
+
+  /* ---------- Currency & Formatting ---------- */
+  function fmtPrice(usd) {
+    if (state.currency === 'ZiG') {
+      const zig = Math.round(usd * DATA.rateZiG);
+      return `ZiG ${zig.toLocaleString('en-US')}`;
+    }
+    return `$${Number(usd).toFixed(usd % 1 === 0 ? 0 : 2)}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function isSoldOut(itemId) {
+    return state.soldOutIds.includes(itemId);
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  }
+
+  /* ---------- Deterministic Offline SVG QR Matrix ---------- */
+  function generateQrSvg(code) {
+    const size = 21;
+    let seed = 2166136261;
+    for (let i = 0; i < code.length; i++) {
+      seed ^= code.charCodeAt(i);
+      seed = Math.imul(seed, 16777619);
+    }
+    const nextBit = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) % 2 === 1;
+    };
+
+    const grid = Array.from({ length: size }, () => Array(size).fill(false));
+    const drawFinder = (r0, c0) => {
+      for (let r = 0; r < 7; r++) {
+        for (let c = 0; c < 7; c++) {
+          const border = r === 0 || r === 6 || c === 0 || c === 6;
+          const core = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+          grid[r0 + r][c0 + c] = border || core;
+        }
+      }
+    };
+
+    drawFinder(0, 0);
+    drawFinder(0, size - 7);
+    drawFinder(size - 7, 0);
+
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        const inTopLeft = r < 8 && c < 8;
+        const inTopRight = r < 8 && c >= size - 8;
+        const inBottomLeft = r >= size - 8 && c < 8;
+        if (inTopLeft || inTopRight || inBottomLeft) continue;
+        if (r === 6 || c === 6) {
+          grid[r][c] = (r + c) % 2 === 0;
+        } else {
+          grid[r][c] = nextBit();
+        }
+      }
+    }
+
+    let rects = '';
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (grid[r][c]) {
+          rects += `<rect x="${c}" y="${r}" width="1" height="1" fill="#141210"/>`;
+        }
+      }
+    }
+    return `<svg viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="QR code ${escapeHtml(code)}"><rect width="${size}" height="${size}" fill="#FFFFFF"/>${rects}</svg>`;
+  }
+
+  /* ---------- Routing & Global Badges ---------- */
+  function setRoute(route, options = {}) {
+    state.route = route;
+    if (options.shopFilter) state.shopFilter = options.shopFilter;
+    saveState();
+
+    document.querySelectorAll('.app-view').forEach((v) => {
+      v.classList.toggle('is-active', v.id === `view-${route}`);
+    });
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.route === route);
+    });
+
+    renderCurrentView();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+
+    if (route === 'tickets' && !state.installDismissed && state.tickets.length > 0 && state.hasPlacedOrder) {
+      document.getElementById('install-bar').hidden = false;
+    }
+  }
+
+  function updateBadges() {
+    const bagCount = state.bag.reduce((sum, line) => sum + line.qty, 0);
+    const bagEl = document.getElementById('nav-bag-count');
+    bagEl.textContent = String(bagCount);
+    bagEl.hidden = bagCount === 0;
+
+    const activeTickets = state.tickets.filter((t) => !t.used).length;
+    document.getElementById('nav-ticket-badge').hidden = activeTickets === 0;
+
+    document.querySelectorAll('.curr-btn').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.currency === state.currency);
+    });
+    document.getElementById('rate-ticker').textContent =
+      state.currency === 'USD'
+        ? `1 USD ≈ ${DATA.rateZiG} ZiG`
+        : `SHOWING ZiG (÷ ${DATA.rateZiG})`;
+  }
+
+  function renderCurrentView() {
+    updateBadges();
+    if (state.route === 'home') renderHome();
+    if (state.route === 'shop') renderShop();
+    if (state.route === 'tickets') renderTickets();
+    if (state.route === 'bag') renderBag();
+    if (state.route === 'orders') renderOrders();
+  }
+
+  /* ---------- Shared Product Card HTML ---------- */
+  function productCardHtml(item) {
+    const sold = isSoldOut(item.id);
+    const tagText = sold ? 'SOLD OUT' : item.tag;
+    const tagCls = sold
+      ? 'is-dark'
+      : item.tagTone === 'accent'
+      ? 'is-accent'
+      : item.tagTone === 'dark'
+      ? 'is-dark'
+      : '';
+    const prefix = item.kind === 'perfume' || item.kind === 'ticket' ? 'FROM ' : '';
+    return `
+      <button class="product-cell" data-open-item="${item.id}" type="button">
+        <div class="product-img">
+          <img src="${item.image}" alt="${escapeHtml(item.title)}" loading="lazy" />
+          ${tagText ? `<span class="img-tag ${tagCls}">${escapeHtml(tagText)}</span>` : ''}
+        </div>
+        <div class="product-info">
+          <div class="product-cat-row">
+            <span class="mono-label">${escapeHtml(item.category.toUpperCase())}</span>
+            <span class="mono-label">${escapeHtml(item.sku)}</span>
+          </div>
+          <div class="product-title">${escapeHtml(item.title)}</div>
+          <div class="product-sub">${escapeHtml(item.subtitle)}</div>
+          <div class="product-bottom">
+            <span class="product-price">${prefix}${fmtPrice(item.priceUsd)}</span>
+            <span class="quick-add-mark">${sold ? 'OUT' : 'VIEW +'}</span>
+          </div>
+        </div>
+      </button>
+    `;
+  }
+
+  function eventStubHtml(evt) {
+    const sold = isSoldOut(evt.id);
+    return `
+      <button class="event-stub" data-open-item="${evt.id}" type="button">
+        <div class="event-stub-main">
+          <div class="event-stub-img">
+            <img src="${evt.image}" alt="${escapeHtml(evt.title)}" loading="lazy" />
+          </div>
+          <div class="event-stub-body">
+            <span class="mono-label">${escapeHtml(evt.time)}</span>
+            <div class="event-stub-title">${escapeHtml(evt.title)}</div>
+            <div class="event-stub-venue">${escapeHtml(evt.venue)}</div>
+          </div>
+        </div>
+        <div class="event-stub-tear">
+          <div class="stub-date-block">
+            <div class="stub-month">${escapeHtml(evt.month)}</div>
+            <div class="stub-day">${escapeHtml(evt.day)}</div>
+          </div>
+          <div class="stub-price">${sold ? 'SOLD' : fmtPrice(evt.priceUsd)}</div>
+          <div class="stub-cta">${sold ? 'WAITLIST' : 'GET PASS'}</div>
+        </div>
+      </button>
+    `;
+  }
+
+  /* ---------- VIEW: HOME ---------- */
+  function renderHome() {
+    const heroEvent = DATA.items[0];
+    const events = DATA.items.filter((i) => i.kind === 'ticket');
+    const featuredIds = ['fash-jacket', 'perf-oud', 'fash-dress', 'perf-smoke'];
+    const featuredGoods = featuredIds.map((id) => DATA.items.find((i) => i.id === id)).filter(Boolean);
+    const fashionCount = DATA.items.filter((i) => i.category === 'fashion').length;
+    const perfumeCount = DATA.items.filter((i) => i.category === 'perfumes').length;
+    const ticketCount = events.length;
+
+    const el = document.getElementById('view-home');
+    el.innerHTML = `
+      <article class="hero-lead">
+        <div class="hero-media">
+          <img src="${heroEvent.image}" alt="${escapeHtml(heroEvent.title)}" />
+          <div class="hero-overlay">
+            <div class="hero-kicker">
+              <span class="hero-kicker-mark"></span>
+              <span>NEXT LIVE EVENT · ${escapeHtml(heroEvent.dateLabel)}</span>
+            </div>
+            <h1 class="editorial-h1 hero-title">Dress.<br/>Scent.<br/>Show.</h1>
+            <div class="hero-sub-row">
+              <div class="hero-meta">
+                ${escapeHtml(heroEvent.title)}<br/>
+                Avondale West · QR Door Entry · From ${fmtPrice(heroEvent.priceUsd)}
+              </div>
+              <button class="btn-accent" data-open-item="${heroEvent.id}" id="btn-hero-cta">GRAB TICKETS →</button>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <div class="dept-strip" aria-label="Departments">
+        <button class="dept-cell" data-goto-shop="fashion" id="dept-fashion">
+          <span class="dept-index">01</span>
+          <span class="dept-name">Fashion</span>
+          <span class="dept-count">${fashionCount} PIECES</span>
+        </button>
+        <button class="dept-cell" data-goto-shop="perfumes" id="dept-perfumes">
+          <span class="dept-index">02</span>
+          <span class="dept-name">Perfumes</span>
+          <span class="dept-count">${perfumeCount} SCENTS</span>
+        </button>
+        <button class="dept-cell" data-goto-shop="tickets" id="dept-tickets">
+          <span class="dept-index">03</span>
+          <span class="dept-name">Tickets</span>
+          <span class="dept-count">${ticketCount} SHOWS</span>
+        </button>
+      </div>
+
+      <section class="bundle-block" aria-label="Complete the Night Bundle">
+        <div class="bundle-head">
+          <div>
+            <span class="mono-label">CURATED FOR 28 DEC</span>
+            <h2 class="editorial-h2 bundle-title">${escapeHtml(DATA.bundle.title)}</h2>
+          </div>
+          <span class="bundle-save">SAVE ${fmtPrice(DATA.bundle.wasUsd - DATA.bundle.priceUsd)}</span>
+        </div>
+        <div class="bundle-strip">
+          ${DATA.bundle.pieces.map((p) => `
+            <div class="bundle-piece">
+              <div class="bundle-piece-img">
+                <img src="${p.image}" alt="${escapeHtml(p.name)}" loading="lazy" />
+              </div>
+              <div class="bundle-piece-meta">
+                <span class="bundle-piece-role">${escapeHtml(p.role)}</span>
+                <span class="bundle-piece-name">${escapeHtml(p.name)}</span>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <div class="bundle-foot">
+          <div>
+            <div class="mono-label">TICKET + JACKET + 10ML SCENT</div>
+            <div class="bundle-prices">
+              <span class="bundle-now">${fmtPrice(DATA.bundle.priceUsd)}</span>
+              <span class="bundle-was">${fmtPrice(DATA.bundle.wasUsd)}</span>
+            </div>
+          </div>
+          <button class="btn-solid-sm" id="btn-add-bundle">ADD KIT TO BAG</button>
+        </div>
+      </section>
+
+      <div class="section-bar">
+        <h2 class="section-bar-title">Fresh Stock</h2>
+        <button class="section-link" data-goto-shop="all">VIEW ALL →</button>
+      </div>
+      <div class="catalog-grid">
+        ${featuredGoods.map(productCardHtml).join('')}
+      </div>
+
+      <div class="section-bar">
+        <h2 class="section-bar-title">Upcoming Shows</h2>
+        <button class="section-link" data-goto-shop="tickets">ALL EVENTS →</button>
+      </div>
+      <div class="events-list">
+        ${events.map(eventStubHtml).join('')}
+      </div>
+    `;
+
+    bindCommonViewEvents(el);
+    el.querySelector('#btn-add-bundle')?.addEventListener('click', addBundleToBag);
+  }
+
+  /* ---------- VIEW: SHOP ---------- */
+  function renderShop() {
+    const el = document.getElementById('view-shop');
+    const filters = [
+      { id: 'all', label: 'All' },
+      { id: 'fashion', label: 'Fashion' },
+      { id: 'perfumes', label: 'Perfumes' },
+      { id: 'tickets', label: 'Tickets' }
+    ];
+
+    let list = DATA.items.filter((i) =>
+      state.shopFilter === 'all' ? true : i.category === state.shopFilter
+    );
+
+    if (state.shopSort === 'price-asc') list = [...list].sort((a, b) => a.priceUsd - b.priceUsd);
+    if (state.shopSort === 'price-desc') list = [...list].sort((a, b) => b.priceUsd - a.priceUsd);
+
+    const isTicketOnly = state.shopFilter === 'tickets';
+
+    el.innerHTML = `
+      <div class="shop-header">
+        <span class="mono-label">DIRECT OWN STOCK · HARARE</span>
+        <h1 class="editorial-h1 shop-title">Catalog</h1>
+        <div class="filter-tabs" role="tablist">
+          ${filters.map((f) => `
+            <button class="filter-tab ${state.shopFilter === f.id ? 'is-active' : ''}" data-filter="${f.id}" role="tab" aria-selected="${state.shopFilter === f.id}">${f.label}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="shop-subbar">
+        <span class="mono-label">${list.length} ITEMS</span>
+        <select class="sort-select" id="shop-sort" aria-label="Sort items">
+          <option value="featured" ${state.shopSort === 'featured' ? 'selected' : ''}>SORT: FEATURED</option>
+          <option value="price-asc" ${state.shopSort === 'price-asc' ? 'selected' : ''}>PRICE: LOW → HIGH</option>
+          <option value="price-desc" ${state.shopSort === 'price-desc' ? 'selected' : ''}>PRICE: HIGH → LOW</option>
+        </select>
+      </div>
+      ${
+        isTicketOnly
+          ? `<div class="events-list">${list.map(eventStubHtml).join('')}</div>`
+          : `<div class="catalog-grid">${list.map(productCardHtml).join('')}</div>`
+      }
+    `;
+
+    el.querySelectorAll('[data-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.shopFilter = btn.dataset.filter;
+        saveState();
+        renderShop();
+      });
+    });
+
+    el.querySelector('#shop-sort').addEventListener('change', (e) => {
+      state.shopSort = e.target.value;
+      saveState();
+      renderShop();
+    });
+
+    bindCommonViewEvents(el);
+  }
+
+  /* ---------- VIEW: OFFLINE TICKET WALLET ---------- */
+  function renderTickets() {
+    const el = document.getElementById('view-tickets');
+    const activeCount = state.tickets.filter((t) => !t.used).length;
+
+    el.innerHTML = `
+      <div class="wallet-shell">
+        <div class="wallet-head">
+          <div>
+            <span class="mono-label">${activeCount} ACTIVE · ${state.tickets.length} TOTAL</span>
+            <h1 class="editorial-h1" style="font-size:2.1rem;color:#F4F0E8;margin-top:4px;">Ticket Wallet</h1>
+          </div>
+          <span class="offline-chip">OFFLINE READY</span>
+        </div>
+
+        ${
+          state.tickets.length === 0
+            ? `<div class="empty-state" style="border-color:rgba(244,240,232,0.25);">
+                 <p style="margin:0;color:rgba(244,240,232,0.75);">No passes yet. Tickets appear here instantly after checkout.</p>
+                 <button class="btn-accent" data-goto-shop="tickets">BROWSE SHOWS</button>
+               </div>`
+            : `<div class="pass-stack">
+                 ${state.tickets.map((t) => `
+                   <article class="qr-pass ${t.used ? 'is-used' : ''}">
+                     <div class="qr-pass-top">
+                       <div class="pass-status-row">
+                         <span class="mono-label">${escapeHtml(t.purchasedAt)}</span>
+                         <span class="pass-status ${t.used ? 'is-used' : 'is-valid'}">${t.used ? `SCANNED ${escapeHtml(t.usedAt || '')}` : 'VALID ENTRY'}</span>
+                       </div>
+                       <h2 class="pass-event-title">${escapeHtml(t.eventTitle)}</h2>
+                       <div class="mono-label" style="color:var(--accent);">${escapeHtml(t.tier)}</div>
+                       <div class="pass-grid">
+                         <div>
+                           <div class="pass-field-label">Holder</div>
+                           <div class="pass-field-val">${escapeHtml(t.holder)}</div>
+                         </div>
+                         <div>
+                           <div class="pass-field-label">Date / Time</div>
+                           <div class="pass-field-val">${escapeHtml(t.dateLabel)}</div>
+                         </div>
+                         <div>
+                           <div class="pass-field-label">Bound Phone</div>
+                           <div class="pass-field-val mono-val" style="font-size:0.74rem;">${escapeHtml(t.phone)}</div>
+                         </div>
+                         <div>
+                           <div class="pass-field-label">Venue</div>
+                           <div class="pass-field-val" style="font-size:0.74rem;">${escapeHtml(t.venue)}</div>
+                         </div>
+                       </div>
+                     </div>
+                     <div class="qr-pass-bottom">
+                       <div class="qr-box">${generateQrSvg(t.code)}</div>
+                       <div class="qr-code-text">${escapeHtml(t.code)}</div>
+                       <div class="pass-actions">
+                         <button class="btn-outline" data-transfer="${escapeHtml(t.code)}" ${t.used ? 'disabled' : ''}>TRANSFER</button>
+                         <button class="btn-solid-sm" data-sim-scan="${escapeHtml(t.code)}">GATE CHECK</button>
+                       </div>
+                     </div>
+                   </article>
+                 `).join('')}
+               </div>`
+        }
+      </div>
+    `;
+
+    el.querySelectorAll('[data-transfer]').forEach((btn) => {
+      btn.addEventListener('click', () => openTransferModal(btn.dataset.transfer));
+    });
+    el.querySelectorAll('[data-sim-scan]').forEach((btn) => {
+      btn.addEventListener('click', () => openScannerModal(btn.dataset.simScan));
+    });
+    bindCommonViewEvents(el);
+  }
+
+  /* ---------- VIEW: BAG (Split Digital vs Physical) ---------- */
+  function renderBag() {
+    const el = document.getElementById('view-bag');
+    const ticketLines = state.bag.filter((l) => l.kind === 'ticket');
+    const physicalLines = state.bag.filter((l) => l.kind !== 'ticket');
+    const subtotal = state.bag.reduce((sum, l) => sum + l.priceUsd * l.qty, 0);
+
+    const hasDecant = state.bag.some((l) => l.itemId === 'perf-oud');
+
+    const totalQty = state.bag.reduce((s, l) => s + l.qty, 0);
+    el.innerHTML = `
+      <div class="page-pad">
+        <span class="mono-label">${totalQty} ${totalQty === 1 ? 'ITEM' : 'ITEMS'} SELECTED</span>
+        <h1 class="editorial-h1" style="font-size:2rem;margin-top:4px;">Your Bag</h1>
+
+        ${
+          state.bag.length === 0
+            ? `<div class="empty-state">
+                 <p style="margin:0;color:var(--ink-muted);">Your bag is empty.</p>
+                 <button class="btn-solid-sm" data-goto-shop="all">SHOP DROPS</button>
+               </div>`
+            : `
+              ${
+                ticketLines.length > 0
+                  ? `<div class="bag-group">
+                       <div class="bag-group-head is-ticket">
+                         <span class="mono-label">INSTANT DIGITAL TICKETS</span>
+                         <span class="mono-label">QR WALLET</span>
+                       </div>
+                       ${ticketLines.map(bagLineHtml).join('')}
+                     </div>`
+                  : ''
+              }
+
+              ${
+                physicalLines.length > 0
+                  ? `<div class="bag-group">
+                       <div class="bag-group-head">
+                         <span class="mono-label">FASHION &amp; PERFUMES</span>
+                         <span class="mono-label">DELIVERY / CBD PICKUP</span>
+                       </div>
+                       ${physicalLines.map(bagLineHtml).join('')}
+                     </div>`
+                  : ''
+              }
+
+              ${
+                !hasDecant
+                  ? `<div class="upsell-strip">
+                       <div>
+                         <span class="mono-label">PAIR IT WITH</span>
+                         <div style="font-weight:600;font-size:0.86rem;margin-top:2px;">10ml Sovereign Oud Decant</div>
+                         <div class="mono-val" style="font-size:0.74rem;color:var(--ink-muted);">${fmtPrice(18)} · Pocket-size night scent</div>
+                       </div>
+                       <button class="btn-solid-sm" id="btn-upsell-oud">+ ADD</button>
+                     </div>`
+                  : ''
+              }
+
+              <div class="summary-box">
+                <div class="summary-row">
+                  <span>Subtotal</span>
+                  <span class="mono-val">${fmtPrice(subtotal)}</span>
+                </div>
+                <div class="summary-row" style="color:var(--ink-muted);">
+                  <span>Fulfillment</span>
+                  <span class="mono-val">${physicalLines.length > 0 ? 'Calculated next step' : 'Free (QR Wallet)'}</span>
+                </div>
+                <div class="summary-row total">
+                  <span>EST. TOTAL</span>
+                  <span>${fmtPrice(subtotal)}</span>
+                </div>
+                <button class="btn-accent" id="btn-open-checkout" style="width:100%;margin-top:4px;">PROCEED TO CHECKOUT →</button>
+              </div>
+            `
+        }
+      </div>
+    `;
+
+    el.querySelectorAll('[data-qty-delta]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.key;
+        const delta = Number(btn.dataset.qtyDelta);
+        const line = state.bag.find((l) => l.key === key);
+        if (!line) return;
+        line.qty += delta;
+        if (line.qty <= 0) state.bag = state.bag.filter((l) => l.key !== key);
+        saveState();
+        updateBadges();
+        renderBag();
+      });
+    });
+
+    el.querySelectorAll('[data-remove-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.bag = state.bag.filter((l) => l.key !== btn.dataset.removeKey);
+        saveState();
+        updateBadges();
+        renderBag();
+      });
+    });
+
+    el.querySelector('#btn-upsell-oud')?.addEventListener('click', () => {
+      const oud = DATA.items.find((i) => i.id === 'perf-oud');
+      addToBag({
+        key: `${oud.id}::10ml Decant`,
+        itemId: oud.id,
+        kind: 'perfume',
+        title: oud.title,
+        variant: '10ml Decant',
+        priceUsd: 18,
+        image: oud.image,
+        qty: 1
+      });
+      renderBag();
+    });
+
+    el.querySelector('#btn-open-checkout')?.addEventListener('click', openCheckoutSheet);
+    bindCommonViewEvents(el);
+  }
+
+  function bagLineHtml(line) {
+    return `
+      <div class="bag-item">
+        <div class="bag-item-img"><img src="${line.image}" alt="${escapeHtml(line.title)}" /></div>
+        <div class="bag-item-info">
+          <div>
+            <div class="bag-item-title">${escapeHtml(line.title)}</div>
+            <div class="bag-item-variant">${escapeHtml(line.variant)}</div>
+          </div>
+          <div class="bag-item-controls">
+            <div class="qty-stepper">
+              <button class="qty-btn" data-qty-delta="-1" data-key="${escapeHtml(line.key)}" aria-label="Decrease quantity">−</button>
+              <span class="qty-num">${line.qty}</span>
+              <button class="qty-btn" data-qty-delta="1" data-key="${escapeHtml(line.key)}" aria-label="Increase quantity">+</button>
+            </div>
+            <span class="mono-val" style="font-weight:600;font-size:0.84rem;">${fmtPrice(line.priceUsd * line.qty)}</span>
+            <button class="bag-remove" data-remove-key="${escapeHtml(line.key)}">REMOVE</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ---------- VIEW: ORDERS & OWNER TOOLS ---------- */
+  function renderOrders() {
+    const el = document.getElementById('view-orders');
+    el.innerHTML = `
+      <div class="page-pad">
+        <span class="mono-label">HISTORY &amp; DISPATCH</span>
+        <h1 class="editorial-h1" style="font-size:2rem;margin-top:4px;">Orders</h1>
+
+        ${
+          state.orders.length === 0
+            ? `<div class="empty-state"><p style="margin:0;color:var(--ink-muted);">No orders yet.</p></div>`
+            : state.orders.map((o) => `
+                <article class="order-card">
+                  <div class="order-head">
+                    <div>
+                      <div class="mono-val" style="font-weight:600;font-size:0.82rem;">${escapeHtml(o.id)}</div>
+                      <div class="mono-label">${escapeHtml(o.date)} · ${escapeHtml(o.payment)}</div>
+                    </div>
+                    <span class="order-status-pill ${o.status === 'Delivered' ? 'is-delivered' : ''}">${escapeHtml(o.status)}</span>
+                  </div>
+                  <div class="order-body">
+                    <div style="font-size:0.84rem;">
+                      ${o.items.map((it) => `<div><strong>${it.qty}×</strong> ${escapeHtml(it.title)}</div>`).join('')}
+                    </div>
+                    <div style="display:flex;justify-content:space-between;border-top:1px solid var(--rule-soft);padding-top:8px;font-size:0.78rem;color:var(--ink-muted);">
+                      <span>${escapeHtml(o.fulfillment)}</span>
+                      <span class="mono-val" style="color:var(--ink);font-weight:600;">${fmtPrice(o.totalUsd)}</span>
+                    </div>
+                  </div>
+                </article>
+              `).join('')
+        }
+
+        <section class="owner-banner" aria-label="Owner Tools">
+          <span class="mono-label">OWNER CONSOLE · OWN STOCK</span>
+          <div style="font-family:var(--font-display);font-size:1.35rem;font-weight:600;line-height:1.1;">
+            Manage drops &amp; scan tickets at the gate.
+          </div>
+          <div class="owner-btn-row">
+            <button class="btn-inv-outline" id="btn-owner-scanner">GATE SCANNER</button>
+            <button class="btn-inv-outline" id="btn-owner-inventory">STOCK &amp; ORDERS</button>
+          </div>
+        </section>
+      </div>
+    `;
+
+    el.querySelector('#btn-owner-scanner').addEventListener('click', () => openScannerModal(''));
+    el.querySelector('#btn-owner-inventory').addEventListener('click', openInventoryModal);
+  }
+
+  /* ---------- Common View Bindings ---------- */
+  function bindCommonViewEvents(root) {
+    root.querySelectorAll('[data-open-item]').forEach((btn) => {
+      btn.addEventListener('click', () => openDetailSheet(btn.dataset.openItem));
+    });
+    root.querySelectorAll('[data-goto-shop]').forEach((btn) => {
+      btn.addEventListener('click', () => setRoute('shop', { shopFilter: btn.dataset.gotoShop }));
+    });
+  }
+
+  /* ---------- Add to Bag Helpers ---------- */
+  function addToBag(entry) {
+    const existing = state.bag.find((l) => l.key === entry.key);
+    if (existing) {
+      existing.qty += entry.qty;
+    } else {
+      state.bag.push(entry);
+    }
+    saveState();
+    updateBadges();
+    showToast(`Added: ${entry.title}`);
+  }
+
+  function addBundleToBag() {
+    const evt = DATA.items.find((i) => i.id === 'evt-courtyard');
+    const jacket = DATA.items.find((i) => i.id === 'fash-jacket');
+    const oud = DATA.items.find((i) => i.id === 'perf-oud');
+    addToBag({
+      key: `${evt.id}::ga::bundle`,
+      itemId: evt.id,
+      kind: 'ticket',
+      tierLabel: 'General Access',
+      title: `${evt.title} (Bundle)`,
+      variant: 'General Access · Courtyard Kit',
+      priceUsd: 16,
+      image: evt.image,
+      qty: 1
+    });
+    addToBag({
+      key: `${jacket.id}::L::Washed Charcoal::bundle`,
+      itemId: jacket.id,
+      kind: 'fashion',
+      title: `${jacket.title} (Bundle)`,
+      variant: 'Size L · Washed Charcoal',
+      priceUsd: 52,
+      image: jacket.image,
+      qty: 1
+    });
+    addToBag({
+      key: `${oud.id}::10ml Decant::bundle`,
+      itemId: oud.id,
+      kind: 'perfume',
+      title: `${oud.title} (Bundle)`,
+      variant: '10ml Decant',
+      priceUsd: 14,
+      image: oud.image,
+      qty: 1
+    });
+    showToast('Courtyard Kit added (Save $14)');
+  }
+
+  /* ---------- PRODUCT / EVENT DETAIL SHEET ---------- */
+  function openDetailSheet(itemId) {
+    const item = DATA.items.find((i) => i.id === itemId);
+    if (!item) return;
+    const sheet = document.getElementById('detail-sheet');
+    const backdrop = document.getElementById('detail-backdrop');
+    const sold = isSoldOut(item.id);
+
+    let selSize = item.sizes?.[0] || null;
+    let selColor = item.colors?.[0] || null;
+    let selVolume = item.volumes?.[0] || null;
+    let selTier = item.tiers?.[1] || item.tiers?.[0] || null;
+
+    const getActivePrice = () => {
+      if (item.kind === 'perfume' && selVolume) return selVolume.priceUsd;
+      if (item.kind === 'ticket' && selTier) return selTier.priceUsd;
+      return item.priceUsd;
+    };
+
+    const render = () => {
+      const price = getActivePrice();
+      sheet.innerHTML = `
+        <div class="sheet-top">
+          <span class="mono-label">${escapeHtml(item.category.toUpperCase())} / ${escapeHtml(item.sku)}</span>
+          <button class="text-close-btn" id="btn-close-detail">CLOSE ✕</button>
+        </div>
+        <div class="sheet-scroll">
+          <div class="sheet-hero">
+            <img src="${item.image}" alt="${escapeHtml(item.title)}" />
+            ${sold ? `<span class="img-tag is-dark">SOLD OUT</span>` : item.tag ? `<span class="img-tag ${item.tagTone === 'accent' ? 'is-accent' : item.tagTone === 'dark' ? 'is-dark' : ''}">${escapeHtml(item.tag)}</span>` : ''}
+          </div>
+          <div class="sheet-body">
+            <div>
+              <h2 class="editorial-h2" style="font-size:1.55rem;">${escapeHtml(item.title)}</h2>
+              <div class="mono-val" style="font-size:1.05rem;font-weight:600;margin-top:6px;">${fmtPrice(price)}</div>
+            </div>
+            <p style="margin:0;font-size:0.88rem;line-height:1.5;color:var(--ink-muted);">${escapeHtml(item.description)}</p>
+
+            ${item.kind === 'fashion' ? `
+              <div>
+                <div class="option-group-label">Size</div>
+                <div class="option-row">
+                  ${item.sizes.map((s) => `<button class="opt-btn ${selSize === s ? 'is-active' : ''}" data-pick-size="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join('')}
+                </div>
+              </div>
+              <div>
+                <div class="option-group-label">Color</div>
+                <div class="option-row">
+                  ${item.colors.map((c) => `<button class="opt-btn ${selColor === c ? 'is-active' : ''}" data-pick-color="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}
+                </div>
+              </div>
+              <div class="mono-label" style="border-top:1px solid var(--rule-soft);padding-top:10px;line-height:1.5;">
+                FIT NOTE: ${escapeHtml(item.fitNote)}
+              </div>
+            ` : ''}
+
+            ${item.kind === 'perfume' ? `
+              <div>
+                <div class="option-group-label">Bottle / Decant Volume</div>
+                <div class="option-row">
+                  ${item.volumes.map((v) => `<button class="opt-btn ${selVolume.label === v.label ? 'is-active' : ''}" data-pick-vol="${escapeHtml(v.label)}">${escapeHtml(v.label)} · ${fmtPrice(v.priceUsd)}</button>`).join('')}
+                </div>
+              </div>
+              <div class="scent-pyramid">
+                <div class="scent-tier"><span class="mono-label">TOP</span><span>${escapeHtml(item.notes.top)}</span></div>
+                <div class="scent-tier"><span class="mono-label">HEART</span><span>${escapeHtml(item.notes.heart)}</span></div>
+                <div class="scent-tier"><span class="mono-label">BASE</span><span>${escapeHtml(item.notes.base)}</span></div>
+                <div class="scent-tier">
+                  <span class="mono-label">LASTS</span>
+                  <div>
+                    <span class="mono-label" style="color:var(--ink);">${item.longevity >= 90 ? '8–12 HRS' : '6–8 HRS'}</span>
+                    <div class="longevity-bar"><div class="longevity-fill" style="width:${item.longevity}%;"></div></div>
+                  </div>
+                </div>
+              </div>
+              <div class="mono-label" style="color:var(--brass);">✓ ${escapeHtml(item.authenticity)}</div>
+            ` : ''}
+
+            ${item.kind === 'ticket' ? `
+              <div style="border-top:1px solid var(--rule-soft);padding-top:10px;display:flex;flex-direction:column;gap:4px;">
+                <span class="mono-label">WHEN: ${escapeHtml(item.dateLabel)} · ${escapeHtml(item.time)}</span>
+                <span class="mono-label">VENUE: ${escapeHtml(item.venue)}</span>
+              </div>
+              <div>
+                <div class="option-group-label">Select Pass Tier</div>
+                ${item.tiers.map((t) => `
+                  <button class="tier-card ${selTier.id === t.id ? 'is-active' : ''}" data-pick-tier="${escapeHtml(t.id)}">
+                    <div class="tier-card-left">
+                      <span class="tier-name">${escapeHtml(t.label)}</span>
+                      <span class="tier-left">${t.remaining} LEFT</span>
+                    </div>
+                    <span class="mono-val" style="font-weight:600;">${fmtPrice(t.priceUsd)}</span>
+                  </button>
+                `).join('')}
+              </div>
+              <div class="mono-label" style="line-height:1.5;">
+                Tickets deliver instantly to your offline QR Wallet and can be transferred by phone number inside the app.
+              </div>
+            ` : ''}
+          </div>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn-solid" id="btn-sheet-add" ${sold ? 'disabled' : ''}>
+            ${sold ? 'CURRENTLY SOLD OUT' : `${item.kind === 'ticket' ? 'ADD PASS TO BAG' : 'ADD TO BAG'} · ${fmtPrice(price)}`}
+          </button>
+        </div>
+      `;
+
+      sheet.querySelector('#btn-close-detail').addEventListener('click', closeDetailSheet);
+      sheet.querySelectorAll('[data-pick-size]').forEach((b) => {
+        b.addEventListener('click', () => { selSize = b.dataset.pickSize; render(); });
+      });
+      sheet.querySelectorAll('[data-pick-color]').forEach((b) => {
+        b.addEventListener('click', () => { selColor = b.dataset.pickColor; render(); });
+      });
+      sheet.querySelectorAll('[data-pick-vol]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selVolume = item.volumes.find((v) => v.label === b.dataset.pickVol);
+          render();
+        });
+      });
+      sheet.querySelectorAll('[data-pick-tier]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selTier = item.tiers.find((t) => t.id === b.dataset.pickTier);
+          render();
+        });
+      });
+      sheet.querySelector('#btn-sheet-add').addEventListener('click', () => {
+        if (sold) return;
+        let variant = '';
+        let key = item.id;
+        let tierLabel = '';
+        if (item.kind === 'fashion') {
+          variant = `Size ${selSize} · ${selColor}`;
+          key = `${item.id}::${selSize}::${selColor}`;
+        } else if (item.kind === 'perfume') {
+          variant = selVolume.label;
+          key = `${item.id}::${selVolume.label}`;
+        } else if (item.kind === 'ticket') {
+          variant = `${selTier.label} · ${item.dateLabel}`;
+          tierLabel = selTier.label;
+          key = `${item.id}::${selTier.id}`;
+        }
+        addToBag({
+          key,
+          itemId: item.id,
+          kind: item.kind,
+          tierLabel,
+          title: item.title,
+          variant,
+          priceUsd: price,
+          image: item.image,
+          qty: 1
+        });
+        closeDetailSheet();
+      });
+    };
+
+    backdrop.hidden = false;
+    sheet.hidden = false;
+    render();
+  }
+
+  function closeDetailSheet() {
+    document.getElementById('detail-backdrop').hidden = true;
+    document.getElementById('detail-sheet').hidden = true;
+  }
+
+  /* ---------- CHECKOUT SHEET (Split Rules) ---------- */
+  function openCheckoutSheet() {
+    const sheet = document.getElementById('checkout-sheet');
+    const backdrop = document.getElementById('checkout-backdrop');
+    const hasTickets = state.bag.some((l) => l.kind === 'ticket');
+    const hasPhysical = state.bag.some((l) => l.kind !== 'ticket');
+
+    let deliveryId = DATA.deliveryOptions[0].id;
+    let paymentMethod = 'EcoCash USD';
+    let fullName = '';
+    let phone = '+263 ';
+
+    const render = () => {
+      const subtotal = state.bag.reduce((s, l) => s + l.priceUsd * l.qty, 0);
+      const deliveryObj = DATA.deliveryOptions.find((d) => d.id === deliveryId);
+      const deliveryFee = hasPhysical ? deliveryObj.fee : 0;
+      const total = subtotal + deliveryFee;
+
+      sheet.innerHTML = `
+        <div class="sheet-top">
+          <span class="mono-label">SINGLE CHECKOUT · ${state.currency}</span>
+          <button class="text-close-btn" id="btn-close-checkout">CLOSE ✕</button>
+        </div>
+        <div class="sheet-scroll">
+          <div class="sheet-body">
+            <div class="field-stack">
+              <label class="option-group-label" for="co-name">Full Name ${hasTickets ? '(Bound to QR Ticket)' : ''}</label>
+              <input id="co-name" class="field-input" type="text" placeholder="e.g. Rudo Chidziva" value="${escapeHtml(fullName)}" />
+            </div>
+            <div class="field-stack">
+              <label class="option-group-label" for="co-phone">WhatsApp / Mobile Number</label>
+              <input id="co-phone" class="field-input mono-val" type="tel" placeholder="+263 77 123 4567" value="${escapeHtml(phone)}" />
+            </div>
+
+            ${hasPhysical ? `
+              <div class="field-stack">
+                <label class="option-group-label" for="co-delivery">Fashion &amp; Perfume Fulfillment</label>
+                <select id="co-delivery" class="field-select">
+                  ${DATA.deliveryOptions.map((d) => `
+                    <option value="${d.id}" ${d.id === deliveryId ? 'selected' : ''}>
+                      ${escapeHtml(d.label)} — ${d.fee === 0 ? 'FREE' : fmtPrice(d.fee)} (${escapeHtml(d.eta)})
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+            ` : `
+              <div class="mono-label" style="border:1px solid var(--rule-soft);padding:10px;background:var(--bg-surface);">
+                DIGITAL ONLY — QR tickets unlock straight inside your Ticket Wallet after payment.
+              </div>
+            `}
+
+            <div>
+              <div class="option-group-label">Payment Method</div>
+              <div class="pay-grid">
+                <button class="pay-btn ${paymentMethod === 'EcoCash USD' ? 'is-active' : ''}" data-pay="EcoCash USD" type="button">
+                  <strong style="font-size:0.84rem;">EcoCash</strong>
+                  <span class="pay-btn-sub">Instant prompt</span>
+                </button>
+                <button class="pay-btn ${paymentMethod === 'InnBucks' ? 'is-active' : ''}" data-pay="InnBucks" type="button">
+                  <strong style="font-size:0.84rem;">InnBucks</strong>
+                  <span class="pay-btn-sub">Mobile wallet</span>
+                </button>
+                <button class="pay-btn ${paymentMethod === 'Paynow Card' ? 'is-active' : ''}" data-pay="Paynow Card" type="button">
+                  <strong style="font-size:0.84rem;">Visa / ZimSwitch</strong>
+                  <span class="pay-btn-sub">Via Paynow</span>
+                </button>
+                <button class="pay-btn ${paymentMethod === 'Cash on Delivery' ? 'is-active' : ''}" data-pay="Cash on Delivery" type="button" ${hasTickets ? 'disabled' : ''}>
+                  <strong style="font-size:0.84rem;">Cash on Delivery</strong>
+                  <span class="pay-btn-sub">${hasTickets ? 'Disabled for tickets' : 'Physical orders'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="summary-box" style="margin-top:4px;">
+              <div class="summary-row"><span>Items</span><span class="mono-val">${fmtPrice(subtotal)}</span></div>
+              <div class="summary-row"><span>Delivery</span><span class="mono-val">${deliveryFee === 0 ? 'FREE' : fmtPrice(deliveryFee)}</span></div>
+              <div class="summary-row total"><span>TOTAL DUE</span><span>${fmtPrice(total)}</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="sheet-footer">
+          <button class="btn-accent" id="btn-place-order" style="width:100%;">CONFIRM &amp; PAY ${fmtPrice(total)}</button>
+        </div>
+      `;
+
+      sheet.querySelector('#btn-close-checkout').addEventListener('click', closeCheckoutSheet);
+      sheet.querySelector('#co-name').addEventListener('input', (e) => { fullName = e.target.value; });
+      sheet.querySelector('#co-phone').addEventListener('input', (e) => { phone = e.target.value; });
+      sheet.querySelector('#co-delivery')?.addEventListener('change', (e) => {
+        deliveryId = e.target.value;
+        render();
+      });
+      sheet.querySelectorAll('[data-pay]').forEach((b) => {
+        b.addEventListener('click', () => {
+          if (b.disabled) return;
+          paymentMethod = b.dataset.pay;
+          render();
+        });
+      });
+
+      sheet.querySelector('#btn-place-order').addEventListener('click', () => {
+        const cleanName = fullName.trim();
+        const cleanPhone = phone.trim();
+        if (cleanName.length < 2) {
+          showToast('Enter your full name');
+          return;
+        }
+        if (cleanPhone.replace(/\D/g, '').length < 9) {
+          showToast('Enter a valid Zimbabwe phone number');
+          return;
+        }
+
+        const nowLabel = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+        const orderId = `ORD-${Math.floor(2700 + Math.random() * 7000)}`;
+        const generatedTickets = [];
+
+        state.bag.forEach((line) => {
+          if (line.kind === 'ticket') {
+            const evt = DATA.items.find((i) => i.id === line.itemId);
+            for (let q = 0; q < line.qty; q++) {
+              const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+              const tkt = {
+                code: `MOTO-${evt.day}${evt.month.slice(0, 1)}-${rand}`,
+                eventId: evt.id,
+                eventTitle: evt.title,
+                tier: line.tierLabel || 'General Access',
+                holder: cleanName,
+                phone: cleanPhone,
+                dateLabel: `${evt.dateLabel} · ${evt.time.split(' ')[0]}`,
+                venue: evt.venue,
+                used: false,
+                usedAt: null,
+                purchasedAt: nowLabel
+              };
+              state.tickets.unshift(tkt);
+              generatedTickets.push(tkt);
+            }
+          }
+        });
+
+        state.orders.unshift({
+          id: orderId,
+          date: nowLabel,
+          status: hasPhysical ? 'Confirmed' : 'Delivered',
+          fulfillment: hasPhysical ? deliveryObj.label : 'Instant QR Wallet Delivery',
+          payment: paymentMethod,
+          customer: cleanName,
+          phone: cleanPhone,
+          totalUsd: total,
+          items: state.bag.map((l) => ({ title: `${l.title} (${l.variant})`, qty: l.qty, kind: l.kind }))
+        });
+
+        state.bag = [];
+        state.hasPlacedOrder = true;
+        saveState();
+        closeCheckoutSheet();
+        updateBadges();
+
+        if (generatedTickets.length > 0) {
+          showToast(`${generatedTickets.length} QR pass${generatedTickets.length > 1 ? 'es' : ''} saved offline!`);
+          setRoute('tickets');
+        } else {
+          showToast(`Order ${orderId} confirmed!`);
+          setRoute('orders');
+        }
+      });
+    };
+
+    backdrop.hidden = false;
+    sheet.hidden = false;
+    render();
+  }
+
+  function closeCheckoutSheet() {
+    document.getElementById('checkout-backdrop').hidden = true;
+    document.getElementById('checkout-sheet').hidden = true;
+  }
+
+  /* ---------- SEARCH DRAWER ---------- */
+  function openSearch() {
+    document.getElementById('search-backdrop').hidden = false;
+    document.getElementById('search-drawer').hidden = false;
+    const input = document.getElementById('search-input');
+    input.value = '';
+    renderSearchResults('');
+    setTimeout(() => input.focus(), 40);
+  }
+
+  function closeSearch() {
+    document.getElementById('search-backdrop').hidden = true;
+    document.getElementById('search-drawer').hidden = true;
+  }
+
+  function renderSearchResults(q) {
+    const query = q.trim().toLowerCase();
+    const hits = DATA.items.filter((i) =>
+      `${i.title} ${i.subtitle} ${i.category} ${i.sku}`.toLowerCase().includes(query)
+    );
+    const container = document.getElementById('search-results');
+    if (hits.length === 0) {
+      container.innerHTML = `<div style="padding:24px 16px;color:var(--ink-muted);font-size:0.86rem;">No matches for “${escapeHtml(q)}”.</div>`;
+      return;
+    }
+    container.innerHTML = hits.map((h) => `
+      <button class="search-hit" data-search-open="${h.id}">
+        <div class="search-hit-img"><img src="${h.image}" alt="${escapeHtml(h.title)}" /></div>
+        <div>
+          <div style="font-weight:600;font-size:0.88rem;">${escapeHtml(h.title)}</div>
+          <div class="mono-label">${escapeHtml(h.category.toUpperCase())} · ${escapeHtml(h.subtitle)}</div>
+        </div>
+        <span class="mono-val" style="font-weight:600;font-size:0.8rem;">${fmtPrice(h.priceUsd)}</span>
+      </button>
+    `).join('');
+    container.querySelectorAll('[data-search-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeSearch();
+        openDetailSheet(btn.dataset.searchOpen);
+      });
+    });
+  }
+
+  /* ---------- MODALS: Transfer, Gate Scanner, Inventory ---------- */
+  function openModal(html) {
+    const panel = document.getElementById('modal-panel');
+    document.getElementById('modal-backdrop').hidden = false;
+    panel.hidden = false;
+    panel.innerHTML = html;
+    panel.querySelector('[data-close-modal]')?.addEventListener('click', closeModal);
+  }
+
+  function closeModal() {
+    document.getElementById('modal-backdrop').hidden = true;
+    document.getElementById('modal-panel').hidden = true;
+  }
+
+  function openTransferModal(code) {
+    const tkt = state.tickets.find((t) => t.code === code);
+    if (!tkt) return;
+    openModal(`
+      <div class="sheet-top">
+        <span class="mono-label">TRANSFER PASS · ${escapeHtml(code)}</span>
+        <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
+      </div>
+      <div class="sheet-body">
+        <p style="margin:0;font-size:0.84rem;color:var(--ink-muted);line-height:1.45;">
+          Reassign this QR pass to a friend’s name and phone number. This prevents duplicate screenshot entry at the gate.
+        </p>
+        <div class="field-stack">
+          <label class="option-group-label" for="tr-name">New Holder Name</label>
+          <input id="tr-name" class="field-input" type="text" placeholder="e.g. Nyasha Gumbo" />
+        </div>
+        <div class="field-stack">
+          <label class="option-group-label" for="tr-phone">New Phone Number</label>
+          <input id="tr-phone" class="field-input mono-val" type="tel" value="+263 " />
+        </div>
+        <button class="btn-solid" id="btn-confirm-transfer">CONFIRM TRANSFER</button>
+      </div>
+    `);
+    document.getElementById('btn-confirm-transfer').addEventListener('click', () => {
+      const name = document.getElementById('tr-name').value.trim();
+      const phone = document.getElementById('tr-phone').value.trim();
+      if (!name || phone.replace(/\D/g, '').length < 9) {
+        showToast('Provide recipient name & phone');
+        return;
+      }
+      tkt.holder = name;
+      tkt.phone = phone;
+      saveState();
+      closeModal();
+      renderTickets();
+      showToast(`Transferred to ${name}`);
+    });
+  }
+
+  function openScannerModal(prefillCode) {
+    openModal(`
+      <div class="sheet-top">
+        <span class="mono-label">OWNER GATE SCANNER</span>
+        <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
+      </div>
+      <div class="sheet-body">
+        <p style="margin:0;font-size:0.82rem;color:var(--ink-muted);line-height:1.45;">
+          Verify a ticket code offline at the door. First scan marks it <strong>USED</strong>; repeat scans trigger a red duplicate warning.
+        </p>
+        <div class="field-stack">
+          <label class="option-group-label" for="scan-code-input">Ticket Code</label>
+          <input id="scan-code-input" class="field-input mono-val" style="text-transform:uppercase;" placeholder="MOTO-CRT-8F42" value="${escapeHtml(prefillCode)}" />
+        </div>
+        <button class="btn-accent" id="btn-run-scan" style="width:100%;">SCAN &amp; CHECK IN</button>
+        <div id="scan-output"></div>
+      </div>
+    `);
+
+    const runScan = () => {
+      const code = document.getElementById('scan-code-input').value.trim().toUpperCase();
+      const out = document.getElementById('scan-output');
+      const tkt = state.tickets.find((t) => t.code.toUpperCase() === code);
+      if (!tkt) {
+        out.innerHTML = `<div class="scan-result is-fail">✕ INVALID CODE<br/>No ticket found for ${escapeHtml(code || 'EMPTY')}.</div>`;
+        return;
+      }
+      if (tkt.used) {
+        out.innerHTML = `<div class="scan-result is-fail">✕ ALREADY SCANNED at ${escapeHtml(tkt.usedAt)}<br/>DO NOT ADMIT — Duplicate pass for ${escapeHtml(tkt.holder)}.</div>`;
+        return;
+      }
+      const timeNow = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      tkt.used = true;
+      tkt.usedAt = timeNow;
+      saveState();
+      if (state.route === 'tickets') renderTickets();
+      updateBadges();
+      out.innerHTML = `<div class="scan-result is-ok">✓ VALID — CHECKED IN (${escapeHtml(timeNow)})<br/>${escapeHtml(tkt.tier)} · ${escapeHtml(tkt.holder)}<br/>${escapeHtml(tkt.eventTitle)}</div>`;
+    };
+
+    document.getElementById('btn-run-scan').addEventListener('click', runScan);
+    if (prefillCode) runScan();
+  }
+
+  function openInventoryModal() {
+    const render = () => {
+      openModal(`
+        <div class="sheet-top">
+          <span class="mono-label">STOCK &amp; ORDER DISPATCH</span>
+          <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
+        </div>
+        <div class="sheet-body" style="gap:10px;">
+          <div class="option-group-label" style="margin:0;">Toggle Live Stock</div>
+          ${DATA.items.map((item) => {
+            const sold = isSoldOut(item.id);
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--rule-soft);">
+                <div>
+                  <div style="font-size:0.82rem;font-weight:600;">${escapeHtml(item.title)}</div>
+                  <div class="mono-label">${escapeHtml(item.sku)} · ${fmtPrice(item.priceUsd)}</div>
+                </div>
+                <button class="${sold ? 'btn-solid-sm' : 'btn-outline'}" data-toggle-sold="${item.id}" style="padding:6px 10px;font-size:0.6rem;">
+                  ${sold ? 'SOLD OUT' : 'IN STOCK'}
+                </button>
+              </div>
+            `;
+          }).join('')}
+
+          <div class="option-group-label" style="margin:12px 0 0;">Advance Order Status</div>
+          ${state.orders.slice(0, 4).map((o) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--rule-soft);">
+              <span class="mono-val" style="font-size:0.74rem;">${escapeHtml(o.id)} — ${escapeHtml(o.status)}</span>
+              <button class="btn-outline" data-advance-order="${escapeHtml(o.id)}" style="padding:5px 8px;font-size:0.58rem;">NEXT →</button>
+            </div>
+          `).join('')}
+        </div>
+      `);
+
+      const panel = document.getElementById('modal-panel');
+      panel.querySelectorAll('[data-toggle-sold]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.toggleSold;
+          if (isSoldOut(id)) {
+            state.soldOutIds = state.soldOutIds.filter((x) => x !== id);
+          } else {
+            state.soldOutIds.push(id);
+          }
+          saveState();
+          renderCurrentView();
+          render();
+        });
+      });
+
+      const flow = ['Confirmed', 'Packed', 'Out for Delivery', 'Delivered'];
+      panel.querySelectorAll('[data-advance-order]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const o = state.orders.find((x) => x.id === btn.dataset.advanceOrder);
+          if (!o) return;
+          const idx = flow.indexOf(o.status);
+          o.status = flow[Math.min(idx + 1, flow.length - 1)];
+          saveState();
+          renderCurrentView();
+          render();
+        });
+      });
+    };
+    render();
+  }
+
+  /* ---------- Global Wire-Up & PWA Service Worker ---------- */
+  document.getElementById('btn-brand-home').addEventListener('click', () => setRoute('home'));
+  document.getElementById('btn-open-search').addEventListener('click', openSearch);
+  document.getElementById('btn-close-search').addEventListener('click', closeSearch);
+  document.getElementById('search-backdrop').addEventListener('click', closeSearch);
+  document.getElementById('detail-backdrop').addEventListener('click', closeDetailSheet);
+  document.getElementById('checkout-backdrop').addEventListener('click', closeCheckoutSheet);
+  document.getElementById('modal-backdrop').addEventListener('click', closeModal);
+
+  document.getElementById('search-input').addEventListener('input', (e) => {
+    renderSearchResults(e.target.value);
+  });
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setRoute(btn.dataset.route));
+  });
+
+  document.querySelectorAll('.curr-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.currency = btn.dataset.currency;
+      saveState();
+      renderCurrentView();
+      showToast(`Prices switched to ${state.currency}`);
+    });
+  });
+
+  /* PWA install prompt */
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+  });
+
+  document.getElementById('btn-install-pwa').addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+    } else {
+      showToast('Use browser menu → Add to Home Screen');
+    }
+    document.getElementById('install-bar').hidden = true;
+    state.installDismissed = true;
+    saveState();
+  });
+
+  document.getElementById('btn-dismiss-install').addEventListener('click', () => {
+    document.getElementById('install-bar').hidden = true;
+    state.installDismissed = true;
+    saveState();
+  });
+
+  /* Register service worker for offline-first Ticket Wallet */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+
+  /* Initial render */
+  setRoute(state.route || 'home');
+})();

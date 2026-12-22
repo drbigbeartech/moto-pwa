@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#141210"/>
+  <rect x="32" y="32" width="448" height="448" fill="none" stroke="#F4F0E8" stroke-width="6"/>
+  <text x="256" y="305" font-family="Georgia, serif" font-weight="900" font-size="148" fill="#F4F0E8" text-anchor="middle" letter-spacing="-6">M<tspan fill="#C83E2B">.</tspan></text>
+  <text x="256" y="378" font-family="monospace" font-size="28" fill="#F4F0E8" opacity="0.7" text-anchor="middle" letter-spacing="8">HARARE</text>
+</svg>
