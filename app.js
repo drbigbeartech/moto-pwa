@@ -73,8 +73,33 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
   }
 
-  /* ---------- Deterministic Offline SVG QR Matrix ---------- */
+  /* ---------- Real Scannable QR SVG Generator (+ Offline Fallback) ---------- */
+  function waUrl(text) {
+    const num = (DATA.whatsappNumber || '263770000000').replace(/\D/g, '');
+    return `https://wa.me/${num}?text=${encodeURIComponent(text)}`;
+  }
+
   function generateQrSvg(code) {
+    if (typeof window.qrcode === 'function') {
+      try {
+        const qr = window.qrcode(0, 'M');
+        qr.addData(code);
+        qr.make();
+        const count = qr.getModuleCount();
+        let rects = '';
+        for (let r = 0; r < count; r++) {
+          for (let c = 0; c < count; c++) {
+            if (qr.isDark(r, c)) {
+              rects += `<rect x="${c}" y="${r}" width="1" height="1" fill="#141210"/>`;
+            }
+          }
+        }
+        return `<svg viewBox="0 0 ${count} ${count}" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="QR code ${escapeHtml(code)}"><rect width="${count}" height="${count}" fill="#FFFFFF"/>${rects}</svg>`;
+      } catch {
+        // Fall through to deterministic offline matrix
+      }
+    }
+
     const size = 21;
     let seed = 2166136261;
     for (let i = 0; i < code.length; i++) {
@@ -458,6 +483,7 @@
                          <button class="btn-outline" data-transfer="${escapeHtml(t.code)}" ${t.used ? 'disabled' : ''}>TRANSFER</button>
                          <button class="btn-solid-sm" data-sim-scan="${escapeHtml(t.code)}">GATE CHECK</button>
                        </div>
+                       <a class="btn-whatsapp-sm" style="width:100%;" href="${waUrl(`MOTO. Pass Confirmation\nEvent: ${t.eventTitle}\nTier: ${t.tier}\nHolder: ${t.holder}\nCode: ${t.code}\nVenue: ${t.venue}`)}" target="_blank" rel="noopener">SEND PASS ON WHATSAPP →</a>
                      </div>
                    </article>
                  `).join('')}
@@ -665,6 +691,7 @@
                       <span>${escapeHtml(o.fulfillment)}</span>
                       <span class="mono-val" style="color:var(--ink);font-weight:600;">${fmtPrice(o.totalUsd)}</span>
                     </div>
+                    <a class="btn-whatsapp-sm" style="width:100%;margin-top:4px;" href="${waUrl(`Hi MOTO. Desk, confirming order ${o.id}:\n${o.items.map((it) => `• ${it.qty}x ${it.title}`).join('\n')}\nTotal: ${fmtPrice(o.totalUsd)}\nFulfillment: ${o.fulfillment}\nPayment: ${o.payment}\nName: ${o.customer} (${o.phone})`)}" target="_blank" rel="noopener">SEND RECEIPT ON WHATSAPP →</a>
                   </div>
                 </article>
               `).join('')
@@ -886,9 +913,14 @@
           </div>
         </div>
         <div class="sheet-footer">
-          <button class="btn-solid" id="btn-sheet-add" ${sold ? 'disabled' : ''}>
-            ${sold ? 'CURRENTLY SOLD OUT' : `${item.kind === 'ticket' ? 'ADD PASS TO BAG' : 'ADD TO BAG'} · ${fmtPrice(price)}`}
-          </button>
+          <div class="sheet-footer-stack">
+            <button class="btn-solid" id="btn-sheet-add" ${sold ? 'disabled' : ''}>
+              ${sold ? 'CURRENTLY SOLD OUT' : `${item.kind === 'ticket' ? 'ADD PASS TO BAG' : 'ADD TO BAG'} · ${fmtPrice(price)}`}
+            </button>
+            <a class="btn-whatsapp" href="${waUrl(`Hi MOTO., I have a question about:\n${item.title} (${item.sku})\nOption: ${item.kind === 'fashion' ? `Size ${selSize} · ${selColor}` : item.kind === 'perfume' ? selVolume.label : selTier.label}\nPrice: ${fmtPrice(price)}`)}" target="_blank" rel="noopener">
+              ASK ON WHATSAPP →
+            </a>
+          </div>
         </div>
       `;
 
@@ -1183,8 +1215,45 @@
     });
   }
 
-  /* ---------- MODALS: Transfer, Gate Scanner, Inventory ---------- */
+  let activeScannerStream = null;
+  let activeScannerRaf = null;
+
+  function stopScannerCamera() {
+    if (activeScannerRaf) {
+      cancelAnimationFrame(activeScannerRaf);
+      activeScannerRaf = null;
+    }
+    if (activeScannerStream) {
+      activeScannerStream.getTracks().forEach((t) => t.stop());
+      activeScannerStream = null;
+    }
+  }
+
+  function playScanFeedback(ok) {
+    try {
+      if (navigator.vibrate) navigator.vibrate(ok ? [60] : [120, 60, 120]);
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = ok ? 'sine' : 'square';
+      osc.frequency.value = ok ? 880 : 220;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      setTimeout(() => {
+        osc.stop();
+        ctx.close().catch(() => {});
+      }, ok ? 140 : 220);
+    } catch {
+      // Audio feedback is optional
+    }
+  }
+
   function openModal(html) {
+    stopScannerCamera();
     const panel = document.getElementById('modal-panel');
     document.getElementById('modal-backdrop').hidden = false;
     panel.hidden = false;
@@ -1193,6 +1262,7 @@
   }
 
   function closeModal() {
+    stopScannerCamera();
     document.getElementById('modal-backdrop').hidden = true;
     document.getElementById('modal-panel').hidden = true;
   }
@@ -1241,33 +1311,65 @@
   }
 
   function openScannerModal(prefillCode) {
+    const getStatsText = () => {
+      const used = state.tickets.filter((t) => t.used).length;
+      return `${used} / ${state.tickets.length} CHECKED IN`;
+    };
+
     openModal(`
       <div class="sheet-top">
         <span class="mono-label">OWNER GATE SCANNER</span>
         <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
       </div>
       <div class="sheet-body">
-        <p style="margin:0;font-size:0.82rem;color:var(--ink-muted);line-height:1.45;">
-          Verify a ticket code offline at the door. First scan marks it <strong>USED</strong>; repeat scans trigger a red duplicate warning.
-        </p>
+        <div class="scanner-stats">
+          <span>LIVE DOOR COUNT</span>
+          <span id="scan-counter">${getStatsText()}</span>
+        </div>
+
+        <div class="scanner-viewport" id="scan-viewport">
+          <video id="scan-video" class="scanner-video" playsinline muted hidden></video>
+          <div id="scan-reticle" class="scanner-reticle" hidden></div>
+          <div id="scan-placeholder" class="scanner-placeholder">
+            Tap <strong>START CAMERA</strong> to scan a real QR ticket pass at the door, or type a code below.
+          </div>
+        </div>
+        <canvas id="scan-canvas" hidden></canvas>
+
+        <button class="btn-solid" id="btn-toggle-camera" type="button">START CAMERA SCAN</button>
+
         <div class="field-stack">
-          <label class="option-group-label" for="scan-code-input">Ticket Code</label>
+          <label class="option-group-label" for="scan-code-input">Or Enter Ticket Code Manually</label>
           <input id="scan-code-input" class="field-input mono-val" style="text-transform:uppercase;" placeholder="MOTO-CRT-8F42" value="${escapeHtml(prefillCode)}" />
         </div>
-        <button class="btn-accent" id="btn-run-scan" style="width:100%;">SCAN &amp; CHECK IN</button>
+        <button class="btn-accent" id="btn-run-scan" style="width:100%;">CHECK IN CODE</button>
         <div id="scan-output"></div>
       </div>
     `);
 
-    const runScan = () => {
-      const code = document.getElementById('scan-code-input').value.trim().toUpperCase();
+    const updateCounter = () => {
+      const c = document.getElementById('scan-counter');
+      if (c) c.textContent = getStatsText();
+    };
+
+    let lastScannedCode = '';
+    let lastScannedAt = 0;
+
+    const runScan = (forcedCode) => {
+      const inputEl = document.getElementById('scan-code-input');
+      const code = (forcedCode || inputEl?.value || '').trim().toUpperCase();
+      if (inputEl && forcedCode) inputEl.value = code;
       const out = document.getElementById('scan-output');
+      if (!out) return;
+
       const tkt = state.tickets.find((t) => t.code.toUpperCase() === code);
       if (!tkt) {
+        playScanFeedback(false);
         out.innerHTML = `<div class="scan-result is-fail">✕ INVALID CODE<br/>No ticket found for ${escapeHtml(code || 'EMPTY')}.</div>`;
         return;
       }
       if (tkt.used) {
+        playScanFeedback(false);
         out.innerHTML = `<div class="scan-result is-fail">✕ ALREADY SCANNED at ${escapeHtml(tkt.usedAt)}<br/>DO NOT ADMIT — Duplicate pass for ${escapeHtml(tkt.holder)}.</div>`;
         return;
       }
@@ -1279,13 +1381,92 @@
         fb.markTicketUsed(tkt.code, timeNow).catch((err) => console.error('Gate scan sync failed:', err));
       }
       saveState();
+      updateCounter();
       if (state.route === 'tickets') renderTickets();
       updateBadges();
+      playScanFeedback(true);
       out.innerHTML = `<div class="scan-result is-ok">✓ VALID — CHECKED IN (${escapeHtml(timeNow)})<br/>${escapeHtml(tkt.tier)} · ${escapeHtml(tkt.holder)}<br/>${escapeHtml(tkt.eventTitle)}</div>`;
     };
 
-    document.getElementById('btn-run-scan').addEventListener('click', runScan);
-    if (prefillCode) runScan();
+    const camBtn = document.getElementById('btn-toggle-camera');
+    const video = document.getElementById('scan-video');
+    const reticle = document.getElementById('scan-reticle');
+    const placeholder = document.getElementById('scan-placeholder');
+    const canvas = document.getElementById('scan-canvas');
+
+    const startCamera = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        placeholder.textContent = 'Camera API unavailable in this browser. Use manual code input below.';
+        return;
+      }
+      try {
+        activeScannerStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+          audio: false
+        });
+        video.srcObject = activeScannerStream;
+        await video.play();
+        video.hidden = false;
+        reticle.hidden = false;
+        placeholder.hidden = true;
+        camBtn.textContent = 'STOP CAMERA';
+
+        const detector = 'BarcodeDetector' in window ? new window.BarcodeDetector({ formats: ['qr_code'] }) : null;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+        const tick = async () => {
+          if (!activeScannerStream) return;
+          if (video.readyState === video.HAVE_ENOUGH_DATA) {
+            let detected = null;
+            if (detector) {
+              try {
+                const hits = await detector.detect(video);
+                if (hits && hits.length > 0) detected = hits[0].rawValue;
+              } catch {
+                // ignore frame error
+              }
+            } else if (typeof window.jsQR === 'function') {
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const qrResult = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'dontInvert' });
+              if (qrResult?.data) detected = qrResult.data;
+            }
+
+            if (detected) {
+              const now = Date.now();
+              if (detected !== lastScannedCode || now - lastScannedAt > 2500) {
+                lastScannedCode = detected;
+                lastScannedAt = now;
+                runScan(detected);
+              }
+            }
+          }
+          activeScannerRaf = requestAnimationFrame(tick);
+        };
+        activeScannerRaf = requestAnimationFrame(tick);
+      } catch (err) {
+        console.error('Camera error:', err);
+        placeholder.hidden = false;
+        placeholder.textContent = 'Camera permission denied or unavailable. Use manual code input below.';
+      }
+    };
+
+    camBtn.addEventListener('click', () => {
+      if (activeScannerStream) {
+        stopScannerCamera();
+        video.hidden = true;
+        reticle.hidden = true;
+        placeholder.hidden = false;
+        camBtn.textContent = 'START CAMERA SCAN';
+      } else {
+        startCamera();
+      }
+    });
+
+    document.getElementById('btn-run-scan').addEventListener('click', () => runScan());
+    if (prefillCode) runScan(prefillCode);
   }
 
   function openInventoryModal() {
