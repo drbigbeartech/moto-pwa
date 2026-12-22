@@ -75,7 +75,7 @@
 
   /* ---------- Real Scannable QR SVG Generator (+ Offline Fallback) ---------- */
   function waUrl(text) {
-    const num = (DATA.whatsappNumber || '263770000000').replace(/\D/g, '');
+    const num = (DATA.whatsappNumber || '263717242424').replace(/\D/g, '');
     return `https://wa.me/${num}?text=${encodeURIComponent(text)}`;
   }
 

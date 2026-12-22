@@ -5,7 +5,7 @@
 
 window.MOTO_DATA = {
   rateZiG: 26.8, // Indicative ZiG per 1 USD
-  whatsappNumber: '263770000000', // Swap with your real Zimbabwe WhatsApp number (no +)
+  whatsappNumber: '263717242424', // +263 71 724 2424
 
   deliveryOptions: [
     { id: 'pickup-cbd', label: 'CBD Pickup (Joina City)', fee: 0, eta: 'Same day' },
