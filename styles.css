@@ -1310,11 +1310,17 @@ button {
 /* =====================================================================
    SHEETS, DRAWERS & MODALS
    ===================================================================== */
+body.is-scroll-locked {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .sheet-backdrop {
   position: fixed;
   inset: 0;
   background: rgba(20, 18, 16, 0.56);
   z-index: 400;
+  touch-action: none;
 }
 
 .detail-sheet {
@@ -1333,6 +1339,7 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: contain;
   animation: sheetUp 0.22s ease;
 }
 
@@ -1366,16 +1373,28 @@ button {
 
 .sheet-scroll {
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding-bottom: 20px;
   flex: 1;
 }
 
 .sheet-hero {
   position: relative;
-  aspect-ratio: 4 / 3;
-  max-height: 300px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-tint);
   overflow: hidden;
   border-bottom: 1px solid var(--rule);
+}
+
+.sheet-hero img {
+  width: 100%;
+  height: auto;
+  max-height: 58dvh;
+  object-fit: contain;
+  object-position: top center;
 }
 
 .sheet-body {

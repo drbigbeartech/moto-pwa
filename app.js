@@ -1006,12 +1006,27 @@
 
     backdrop.hidden = false;
     sheet.hidden = false;
+    syncBodyLock();
     render();
   }
 
   function closeDetailSheet() {
     document.getElementById('detail-backdrop').hidden = true;
     document.getElementById('detail-sheet').hidden = true;
+    syncBodyLock();
+  }
+
+  function syncBodyLock() {
+    const anyOpen = [
+      'detail-sheet',
+      'checkout-sheet',
+      'search-drawer',
+      'modal-panel'
+    ].some((id) => {
+      const node = document.getElementById(id);
+      return node && !node.hidden;
+    });
+    document.body.classList.toggle('is-scroll-locked', anyOpen);
   }
 
   /* ---------- CHECKOUT SHEET (Split Rules) ---------- */
@@ -1194,18 +1209,21 @@
 
     backdrop.hidden = false;
     sheet.hidden = false;
+    syncBodyLock();
     render();
   }
 
   function closeCheckoutSheet() {
     document.getElementById('checkout-backdrop').hidden = true;
     document.getElementById('checkout-sheet').hidden = true;
+    syncBodyLock();
   }
 
   /* ---------- SEARCH DRAWER ---------- */
   function openSearch() {
     document.getElementById('search-backdrop').hidden = false;
     document.getElementById('search-drawer').hidden = false;
+    syncBodyLock();
     const input = document.getElementById('search-input');
     input.value = '';
     renderSearchResults('');
@@ -1215,6 +1233,7 @@
   function closeSearch() {
     document.getElementById('search-backdrop').hidden = true;
     document.getElementById('search-drawer').hidden = true;
+    syncBodyLock();
   }
 
   function renderSearchResults(q) {
@@ -1287,6 +1306,7 @@
     const panel = document.getElementById('modal-panel');
     document.getElementById('modal-backdrop').hidden = false;
     panel.hidden = false;
+    syncBodyLock();
     panel.innerHTML = html;
     panel.querySelector('[data-close-modal]')?.addEventListener('click', closeModal);
   }
@@ -1295,6 +1315,7 @@
     stopScannerCamera();
     document.getElementById('modal-backdrop').hidden = true;
     document.getElementById('modal-panel').hidden = true;
+    syncBodyLock();
   }
 
   function openTransferModal(code) {
