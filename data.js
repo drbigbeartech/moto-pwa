@@ -6,6 +6,7 @@
 window.MOTO_DATA = {
   rateZiG: 26.8, // Indicative ZiG per 1 USD
   whatsappNumber: '263717242424', // +263 71 724 2424
+  paynowApiUrl: 'https://moto-paynow-api-269652150221.europe-west2.run.app', // Cloud Run backend (keys stay server-side)
 
   deliveryOptions: [
     { id: 'pickup-cbd', label: 'CBD Pickup (Joina City)', fee: 0, eta: 'Same day' },

@@ -1129,20 +1129,8 @@
         });
       });
 
-      sheet.querySelector('#btn-place-order').addEventListener('click', () => {
-        const cleanName = fullName.trim();
-        const cleanPhone = phone.trim();
-        if (cleanName.length < 2) {
-          showToast('Enter your full name');
-          return;
-        }
-        if (cleanPhone.replace(/\D/g, '').length < 9) {
-          showToast('Enter a valid Zimbabwe phone number');
-          return;
-        }
-
+      const finalizeOrder = (orderId, cleanName, cleanPhone, deliveryObj, payLabel) => {
         const nowLabel = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-        const orderId = `ORD-${Math.floor(2700 + Math.random() * 7000)}`;
         const generatedTickets = [];
 
         state.bag.forEach((line) => {
@@ -1174,7 +1162,7 @@
           date: nowLabel,
           status: 'Confirmed',
           fulfillment: hasPhysical ? deliveryObj.label : 'Instant QR Wallet Delivery',
-          payment: paymentMethod,
+          payment: payLabel,
           customer: cleanName,
           phone: cleanPhone,
           totalUsd: total,
@@ -1182,7 +1170,6 @@
         };
         state.orders.unshift(newOrder);
 
-        // Sync live to Firestore (moto-db) if signed in
         const fb = window.MOTO_FIREBASE;
         if (fb?.auth?.currentUser) {
           fb.createOrder(newOrder).catch((err) => console.error('Order sync failed:', err));
@@ -1204,6 +1191,129 @@
           showToast(`Order ${orderId} confirmed!`);
           setRoute('orders');
         }
+      };
+
+      const renderPaynowPending = (orderId, cleanName, cleanPhone, deliveryObj, payResp) => {
+        if (window._motoPaynowPoll) clearInterval(window._motoPaynowPoll);
+
+        sheet.innerHTML = `
+          <div class="sheet-top">
+            <span class="mono-label">PAYNOW · ${escapeHtml(orderId)}</span>
+            <button class="text-close-btn" id="btn-close-paynow">CLOSE ✕</button>
+          </div>
+          <div class="sheet-scroll">
+            <div class="sheet-body">
+              <div style="border:1px solid var(--rule);background:var(--bg-tint);padding:14px;">
+                <span class="mono-label" style="color:var(--accent);">WAITING FOR PAYMENT</span>
+                <h2 class="editorial-h2" style="font-size:1.45rem;margin-top:4px;">${fmtPrice(total)} via ${escapeHtml(paymentMethod)}</h2>
+                <p style="margin:8px 0 0;font-size:0.84rem;line-height:1.5;color:var(--ink);">
+                  ${payResp.instructions
+                    ? escapeHtml(payResp.instructions)
+                    : payResp.flow === 'web'
+                    ? 'Tap below to complete payment securely on Paynow, then return here.'
+                    : `Check your phone (${escapeHtml(cleanPhone)}) for the ${escapeHtml(paymentMethod)} PIN prompt.`}
+                </p>
+              </div>
+              ${payResp.redirectUrl
+                ? `<a class="btn-accent" href="${escapeHtml(payResp.redirectUrl)}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;display:block;">OPEN PAYNOW CHECKOUT →</a>`
+                : ''}
+              <div id="paynow-status-box" class="mono-label" style="border:1px solid var(--rule-soft);padding:12px;background:var(--bg-surface);color:var(--ink);">
+                STATUS: Checking Paynow every 3 seconds…
+              </div>
+              <button class="btn-solid" id="btn-check-paynow-now" type="button">CHECK PAYMENT STATUS NOW</button>
+              <button class="btn-outline" id="btn-cancel-paynow" type="button">CANCEL &amp; GO BACK</button>
+            </div>
+          </div>
+        `;
+
+        const stopPoll = () => {
+          if (window._motoPaynowPoll) {
+            clearInterval(window._motoPaynowPoll);
+            window._motoPaynowPoll = null;
+          }
+        };
+
+        const checkStatus = async () => {
+          const box = sheet.querySelector('#paynow-status-box');
+          if (!box) return stopPoll();
+          try {
+            const url = `${DATA.paynowApiUrl}/api/paynow/status?orderId=${encodeURIComponent(orderId)}&pollUrl=${encodeURIComponent(payResp.pollUrl || '')}`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (data.paid) {
+              stopPoll();
+              box.textContent = 'STATUS: PAID! Unlocking your order…';
+              showToast('Payment confirmed via Paynow!');
+              finalizeOrder(orderId, cleanName, cleanPhone, deliveryObj, `${paymentMethod} (Paid)`);
+            } else {
+              box.textContent = `STATUS: ${String(data.status || 'Awaiting confirmation').toUpperCase()}`;
+            }
+          } catch {
+            box.textContent = 'STATUS: Checking connection to Paynow…';
+          }
+        };
+
+        sheet.querySelector('#btn-close-paynow').addEventListener('click', () => { stopPoll(); closeCheckoutSheet(); });
+        sheet.querySelector('#btn-cancel-paynow').addEventListener('click', () => { stopPoll(); render(); });
+        sheet.querySelector('#btn-check-paynow-now').addEventListener('click', checkStatus);
+
+        window._motoPaynowPoll = setInterval(checkStatus, 3000);
+        checkStatus();
+      };
+
+      sheet.querySelector('#btn-place-order').addEventListener('click', async () => {
+        const cleanName = fullName.trim();
+        const cleanPhone = phone.trim();
+        if (cleanName.length < 2) {
+          showToast('Enter your full name');
+          return;
+        }
+        if (cleanPhone.replace(/\D/g, '').length < 9) {
+          showToast('Enter a valid Zimbabwe phone number');
+          return;
+        }
+
+        const orderId = `ORD-${Math.floor(2700 + Math.random() * 7000)}`;
+
+        // Physical-only Cash on Delivery skips Paynow
+        if (paymentMethod === 'Cash on Delivery') {
+          finalizeOrder(orderId, cleanName, cleanPhone, deliveryObj, paymentMethod);
+          return;
+        }
+
+        const btn = sheet.querySelector('#btn-place-order');
+        btn.disabled = true;
+        btn.textContent = 'CONNECTING TO PAYNOW…';
+
+        try {
+          const fbUser = window.MOTO_FIREBASE?.auth?.currentUser;
+          const res = await fetch(`${DATA.paynowApiUrl}/api/paynow/initiate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              orderId,
+              email: fbUser?.email || 'daeydaey37@gmail.com',
+              phone: cleanPhone,
+              method: paymentMethod,
+              amountUsd: total,
+              items: state.bag.map((l) => ({ title: `${l.title} (${l.variant})`, amountUsd: l.priceUsd * l.qty })),
+              returnUrl: window.location.href
+            })
+          });
+          const payResp = await res.json();
+          if (!res.ok || !payResp.ok) {
+            showToast(payResp.error || 'Paynow could not start payment');
+            btn.disabled = false;
+            btn.textContent = `CONFIRM & PAY ${fmtPrice(total)}`;
+            return;
+          }
+          renderPaynowPending(orderId, cleanName, cleanPhone, deliveryObj, payResp);
+        } catch (err) {
+          console.error('Paynow initiate failed:', err);
+          showToast('Could not reach Paynow server');
+          btn.disabled = false;
+          btn.textContent = `CONFIRM & PAY ${fmtPrice(total)}`;
+        }
       });
     };
 
@@ -1214,6 +1324,10 @@
   }
 
   function closeCheckoutSheet() {
+    if (window._motoPaynowPoll) {
+      clearInterval(window._motoPaynowPoll);
+      window._motoPaynowPoll = null;
+    }
     document.getElementById('checkout-backdrop').hidden = true;
     document.getElementById('checkout-sheet').hidden = true;
     syncBodyLock();
