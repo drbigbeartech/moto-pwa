@@ -7,6 +7,7 @@ window.MOTO_DATA = {
   rateZiG: 26.8, // Indicative ZiG per 1 USD
   whatsappNumber: '263717242424', // +263 71 724 2424
   paynowApiUrl: 'https://moto-paynow-api-269652150221.europe-west2.run.app', // Cloud Run backend (keys stay server-side)
+  mapsClientKey: 'AIzaSyDwfgCtV42iROIJ10VrGQZdX_Zj256YeOI', // Starter Tier Demo Client Key (referrer-locked to GitHub Pages & localhost)
 
   deliveryOptions: [
     { id: 'pickup-cbd', label: 'CBD Pickup (Joina City)', fee: 0, eta: 'Same day' },
@@ -277,6 +278,283 @@ window.MOTO_DATA = {
       items: [
         { title: 'The Courtyard Live — VIP Deck', qty: 1, kind: 'ticket' },
         { title: 'Sovereign Oud Amber (10ml Decant)', qty: 1, kind: 'perfume' }
+      ]
+    }
+  ],
+
+  /* ---------- MOTO. DINE — Curated Harare & Bulawayo Guide ---------- */
+  restaurants: [
+    {
+      id: 'place-hre-courtyard-kitchen',
+      city: 'Harare',
+      suburb: 'Avondale West',
+      name: 'The Olive Brick Courtyard',
+      cuisine: 'Seasonal Bistro & Small Plates',
+      image: './assets/dine-courtyard.jpg',
+      featured: true,
+      avgHeadUsd: 18,
+      googleRating: 4.6,
+      lat: -17.7982,
+      lng: 31.0289,
+      hours: 'Tue–Sun · 11:00–22:30',
+      power: 'Full Solar + Gen',
+      payments: ['USD Cash', 'EcoCash', 'InnBucks', 'Swipe'],
+      parking: 'Guarded On-Site',
+      wifi: true,
+      whatsapp: '263717242424',
+      vibes: ['DATE NIGHT', 'PRE-SHOW', 'SOLAR'],
+      address: '14 Lomagundi Rd, Avondale West, Harare',
+      summary: 'Sun-dappled brick garden serving charred citrus salads, slow-braised lamb, and cold-pressed spritzes—five minutes from The Brick Courtyard concert venue.',
+      reviews: [
+        {
+          uid: 'seed-1',
+          author: 'Rudo C.',
+          rating: 5,
+          pricePaidUsd: 20,
+          date: '19 Dec 2026',
+          tags: ['Backup Power', 'Great Vibe', 'Good Portions'],
+          comment: 'Power went out in Avondale halfway through dinner and the lights didn’t even blink. Best pre-concert spot right now.'
+        },
+        {
+          uid: 'seed-2',
+          author: 'Tinashe M.',
+          rating: 5,
+          pricePaidUsd: 16,
+          date: '12 Dec 2026',
+          tags: ['Takes EcoCash', 'Safe Parking'],
+          comment: 'Guard on the gate is sharp, seating under the olive tree hits at 4pm.'
+        }
+      ]
+    },
+    {
+      id: 'place-hre-embers-braai',
+      city: 'Harare',
+      suburb: 'Belgravia',
+      name: 'Embers & Stone Braai House',
+      cuisine: 'Upscale Charcoal Grill',
+      image: './assets/dine-braai.jpg',
+      featured: false,
+      avgHeadUsd: 14,
+      googleRating: 4.5,
+      lat: -17.8045,
+      lng: 31.0442,
+      hours: 'Daily · 12:00–23:30',
+      power: 'Generator Backup',
+      payments: ['USD Cash', 'EcoCash', 'ZiG Swipe'],
+      parking: 'Guarded Lot',
+      wifi: false,
+      whatsapp: '263717242424',
+      vibes: ['BRAAI & GRILL', 'LATE NIGHT', 'PRE-SHOW'],
+      address: '2nd Street Ext, Belgravia, Harare',
+      summary: 'Msasa-wood braai skewers, crisp roasted sadza bites, and smoked chili relish served late under warm tungsten rigs.',
+      reviews: [
+        {
+          uid: 'seed-3',
+          author: 'Kudzi N.',
+          rating: 5,
+          pricePaidUsd: 15,
+          date: '20 Dec 2026',
+          tags: ['Good Portions', 'Great Vibe'],
+          comment: 'Their grilled sadza skewers with beef fillet are unmatched after a Friday gig.'
+        }
+      ]
+    },
+    {
+      id: 'place-hre-travertine-roast',
+      city: 'Harare',
+      suburb: 'Mount Pleasant',
+      name: 'Travertine Coffee Bar',
+      cuisine: 'Specialty Espresso & Bakery',
+      image: './assets/dine-cafe.jpg',
+      featured: false,
+      avgHeadUsd: 9,
+      googleRating: 4.7,
+      lat: -17.7751,
+      lng: 31.0488,
+      hours: 'Daily · 07:00–17:30',
+      power: 'Full Solar',
+      payments: ['USD Cash', 'EcoCash', 'InnBucks', 'Visa'],
+      parking: 'On-Site Bays',
+      wifi: true,
+      whatsapp: '263717242424',
+      vibes: ['CAFES & WIFI', 'SOLAR'],
+      address: 'Arundel Village Wing, Mt Pleasant, Harare',
+      summary: 'Quiet morning espresso bar with brass lever pulls, laminated butter croissants, and reliable Starlink Wi-Fi for remote work.',
+      reviews: [
+        {
+          uid: 'seed-4',
+          author: 'Chipo K.',
+          rating: 5,
+          pricePaidUsd: 8,
+          date: '18 Dec 2026',
+          tags: ['Fast Wi-Fi', 'Backup Power', 'Takes InnBucks'],
+          comment: 'Worked here 4 hours straight during load-shedding—zero drops and the flat white is dialed in.'
+        }
+      ]
+    },
+    {
+      id: 'place-hre-jacaranda-roof',
+      city: 'Harare',
+      suburb: 'Borrowdale',
+      name: 'Highline Jacaranda Terrace',
+      cuisine: 'Rooftop Tapas & Craft Bar',
+      image: './assets/dine-rooftop.jpg',
+      featured: false,
+      avgHeadUsd: 24,
+      googleRating: 4.4,
+      lat: -17.7641,
+      lng: 31.0846,
+      hours: 'Wed–Sun · 15:00–00:30',
+      power: 'Full Solar + Gen',
+      payments: ['USD Cash', 'Visa', 'EcoCash'],
+      parking: 'Basement Guarded',
+      wifi: true,
+      whatsapp: '263717242424',
+      vibes: ['DATE NIGHT', 'LATE NIGHT', 'PRE-SHOW', 'SOLAR'],
+      address: 'Borrowdale Rd, Harare',
+      summary: 'Fifth-floor basalt terrace overlooking jacaranda canopies. Charred octopus, spiced flatbreads, and amber negronis at sundown.',
+      reviews: [
+        {
+          uid: 'seed-5',
+          author: 'Farai D.',
+          rating: 4,
+          pricePaidUsd: 26,
+          date: '14 Dec 2026',
+          tags: ['Great Vibe', 'Safe Parking'],
+          comment: 'Views are crazy at sunset. Drinks take a minute when it’s packed so order early.'
+        }
+      ]
+    },
+    {
+      id: 'place-hre-forno-rust',
+      city: 'Harare',
+      suburb: 'Greendale',
+      name: 'Forno & Clay',
+      cuisine: 'Wood-Fired Sourdough & Wine',
+      image: './assets/dine-pizza.jpg',
+      featured: false,
+      avgHeadUsd: 16,
+      googleRating: 4.6,
+      lat: -17.8132,
+      lng: 31.1165,
+      hours: 'Tue–Sun · 11:30–22:00',
+      power: 'Generator Backup',
+      payments: ['USD Cash', 'EcoCash', 'ZiG Swipe'],
+      parking: 'Guarded Yard',
+      wifi: true,
+      whatsapp: '263717242424',
+      vibes: ['DATE NIGHT', 'CAFES & WIFI'],
+      address: 'Kamfinsa Precinct, Greendale, Harare',
+      summary: '48-hour fermented sourdough pies blistered in a terracotta dome oven, paired with charred broccolini and crisp Cape whites.',
+      reviews: [
+        {
+          uid: 'seed-6',
+          author: 'Nyasha G.',
+          rating: 5,
+          pricePaidUsd: 15,
+          date: '11 Dec 2026',
+          tags: ['Good Portions', 'Takes EcoCash'],
+          comment: 'Legit leopard-spotted crust. Quiet enough to actually hear each other talk.'
+        }
+      ]
+    },
+    {
+      id: 'place-byo-sandstone-veranda',
+      city: 'Bulawayo',
+      suburb: 'Hillside',
+      name: 'The Sandstone Veranda',
+      cuisine: 'Heritage Garden Dining',
+      image: './assets/dine-veranda.jpg',
+      featured: true,
+      avgHeadUsd: 15,
+      googleRating: 4.7,
+      lat: -20.1945,
+      lng: 28.6132,
+      hours: 'Tue–Sun · 09:00–21:30',
+      power: 'Full Solar + Gen',
+      payments: ['USD Cash', 'EcoCash', 'InnBucks'],
+      parking: 'Walled On-Site',
+      wifi: true,
+      whatsapp: '263717242424',
+      vibes: ['DATE NIGHT', 'CAFES & WIFI', 'SOLAR'],
+      address: 'Hillside Rd, Bulawayo',
+      summary: 'Restored 1930s sandstone veranda draped in bougainvillea. Slow lunches, cold citrus press, and peaceful acacia shade.',
+      reviews: [
+        {
+          uid: 'seed-7',
+          author: 'Siphosethu N.',
+          rating: 5,
+          pricePaidUsd: 14,
+          date: '17 Dec 2026',
+          tags: ['Backup Power', 'Great Vibe', 'Safe Parking'],
+          comment: 'Bulawayo’s calmest Sunday lunch spot. Solar runs everything effortlessly.'
+        }
+      ]
+    },
+    {
+      id: 'place-byo-matobo-grill',
+      city: 'Bulawayo',
+      suburb: 'Burnside',
+      name: 'Granite & Fire Kitchen',
+      cuisine: 'Boma Grill & Craft Sides',
+      image: './assets/dine-braai.jpg',
+      featured: false,
+      avgHeadUsd: 13,
+      googleRating: 4.5,
+      lat: -20.2141,
+      lng: 28.6048,
+      hours: 'Daily · 12:00–23:00',
+      power: 'Generator Backup',
+      payments: ['USD Cash', 'EcoCash', 'ZiG Swipe'],
+      parking: 'Guarded On-Site',
+      wifi: false,
+      whatsapp: '263717242424',
+      vibes: ['BRAAI & GRILL', 'LATE NIGHT', 'PRE-SHOW'],
+      address: 'Burnside Rd, Bulawayo',
+      summary: 'Open flame steaks, spicy chicken wings, and late-night platters built for big groups and weekend meetups.',
+      reviews: [
+        {
+          uid: 'seed-8',
+          author: 'Mthokozisi D.',
+          rating: 5,
+          pricePaidUsd: 12,
+          date: '15 Dec 2026',
+          tags: ['Good Portions', 'Takes EcoCash'],
+          comment: 'Real generous portions for $12 and the atmosphere pops after 7pm.'
+        }
+      ]
+    },
+    {
+      id: 'place-byo-linen-espresso',
+      city: 'Bulawayo',
+      suburb: 'Suburbs',
+      name: 'Parkside Roastery & Bakehouse',
+      cuisine: 'Coffee, Brunch & Co-Work',
+      image: './assets/dine-cafe.jpg',
+      featured: false,
+      avgHeadUsd: 8,
+      googleRating: 4.6,
+      lat: -20.1632,
+      lng: 28.5964,
+      hours: 'Mon–Sat · 07:30–17:00',
+      power: 'Full Solar',
+      payments: ['USD Cash', 'EcoCash', 'InnBucks'],
+      parking: 'Street + Guard',
+      wifi: true,
+      whatsapp: '263717242424',
+      vibes: ['CAFES & WIFI', 'SOLAR'],
+      address: 'Fife St / Suburbs Border, Bulawayo',
+      summary: 'Bright morning coffee bar in leafy Suburbs with sourdough toasties, single-origin pour-overs, and dependable solar power.',
+      reviews: [
+        {
+          uid: 'seed-9',
+          author: 'Nokuthula M.',
+          rating: 5,
+          pricePaidUsd: 9,
+          date: '10 Dec 2026',
+          tags: ['Fast Wi-Fi', 'Backup Power'],
+          comment: 'Go-to spot for morning calls in Byo. Wi-Fi actually flies.'
+        }
       ]
     }
   ]

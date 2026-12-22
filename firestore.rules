@@ -163,6 +163,55 @@ service cloud.firestore {
       allow delete: if isOwner(userId) || isAdmin();
     }
 
+    function isValidRestaurant(data) {
+      return data.keys().hasAll(['id', 'city', 'suburb', 'name', 'cuisine', 'avgHeadUsd', 'lat', 'lng', 'power', 'submittedBy'])
+        && data.keys().hasOnly(['id', 'city', 'suburb', 'name', 'cuisine', 'image', 'avgHeadUsd', 'googleRating', 'lat', 'lng', 'hours', 'power', 'payments', 'parking', 'wifi', 'whatsapp', 'vibes', 'address', 'summary', 'featured', 'submittedBy', 'createdAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 100
+        && data.city in ['Harare', 'Bulawayo']
+        && data.suburb is string && data.suburb.size() > 0 && data.suburb.size() <= 80
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.cuisine is string && data.cuisine.size() > 0 && data.cuisine.size() <= 100
+        && data.avgHeadUsd is number && data.avgHeadUsd >= 1 && data.avgHeadUsd <= 1000
+        && data.lat is number && data.lat >= -25 && data.lat <= -15
+        && data.lng is number && data.lng >= 24 && data.lng <= 34
+        && data.power is string && data.power.size() <= 60
+        && data.submittedBy is string && data.submittedBy.size() <= 128;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['uid', 'author', 'rating', 'comment', 'dateLabel', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'author', 'rating', 'pricePaidUsd', 'tags', 'comment', 'dateLabel', 'createdAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 80
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && (!('pricePaidUsd' in data) || data.pricePaidUsd == null || (data.pricePaidUsd is number && data.pricePaidUsd >= 0 && data.pricePaidUsd <= 1000))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10))
+        && data.comment is string && data.comment.size() >= 4 && data.comment.size() <= 800
+        && data.dateLabel is string && data.dateLabel.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    match /restaurants/{placeId} {
+      allow get, list: if true;
+      allow create: if isAuthenticated()
+        && isValidRestaurant(request.resource.data)
+        && request.resource.data.id == placeId
+        && request.resource.data.submittedBy == request.auth.uid;
+      allow update, delete: if isAdmin();
+
+      match /reviews/{userId} {
+        allow get, list: if true;
+        allow create: if isOwner(userId)
+          && isValidReview(request.resource.data)
+          && request.resource.data.uid == userId
+          && request.resource.data.createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidReview(request.resource.data)
+          && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

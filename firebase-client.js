@@ -287,6 +287,78 @@ async function deleteCatalogItem(itemId) {
   }
 }
 
+async function fetchRestaurants() {
+  try {
+    const snap = await getDocs(collection(db, 'restaurants'));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } catch (err) {
+    handleFirestoreError(err, 'list', 'restaurants');
+  }
+}
+
+async function addRestaurant(spot) {
+  const u = auth.currentUser;
+  if (!u) throw new Error('SIGN_IN_REQUIRED');
+  const payload = {
+    id: String(spot.id).slice(0, 100),
+    city: spot.city === 'Bulawayo' ? 'Bulawayo' : 'Harare',
+    suburb: String(spot.suburb).slice(0, 80),
+    name: String(spot.name).slice(0, 140),
+    cuisine: String(spot.cuisine).slice(0, 100),
+    image: String(spot.image || './assets/dine-courtyard.jpg').slice(0, 500),
+    avgHeadUsd: Number(spot.avgHeadUsd || 12),
+    googleRating: Number(spot.googleRating || 4.5),
+    lat: Number(spot.lat),
+    lng: Number(spot.lng),
+    hours: String(spot.hours || 'Daily · 10:00–22:00').slice(0, 80),
+    power: String(spot.power || 'Solar Backup').slice(0, 60),
+    payments: Array.isArray(spot.payments) ? spot.payments.slice(0, 8) : ['USD Cash'],
+    parking: String(spot.parking || 'On-Site').slice(0, 80),
+    wifi: Boolean(spot.wifi),
+    whatsapp: String(spot.whatsapp || '263717242424').slice(0, 32),
+    vibes: Array.isArray(spot.vibes) ? spot.vibes.slice(0, 8) : ['DATE NIGHT'],
+    address: String(spot.address || `${spot.suburb}, ${spot.city}`).slice(0, 200),
+    summary: String(spot.summary || '').slice(0, 500),
+    featured: false,
+    submittedBy: u.uid,
+    createdAt: serverTimestamp()
+  };
+  try {
+    await setDoc(doc(db, 'restaurants', payload.id), payload);
+  } catch (err) {
+    handleFirestoreError(err, 'create', `restaurants/${payload.id}`);
+  }
+}
+
+async function fetchRestaurantReviews(placeId) {
+  try {
+    const snap = await getDocs(collection(db, 'restaurants', placeId, 'reviews'));
+    return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+  } catch (err) {
+    handleFirestoreError(err, 'list', `restaurants/${placeId}/reviews`);
+  }
+}
+
+async function submitRestaurantReview(placeId, review) {
+  const u = auth.currentUser;
+  if (!u) throw new Error('SIGN_IN_REQUIRED');
+  const payload = {
+    uid: u.uid,
+    author: String(review.author || u.displayName || 'Local Diner').slice(0, 80),
+    rating: Number(review.rating),
+    pricePaidUsd: review.pricePaidUsd ? Number(review.pricePaidUsd) : null,
+    tags: Array.isArray(review.tags) ? review.tags.slice(0, 10) : [],
+    comment: String(review.comment).slice(0, 800),
+    dateLabel: String(review.dateLabel || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })).slice(0, 40),
+    createdAt: serverTimestamp()
+  };
+  try {
+    await setDoc(doc(db, 'restaurants', placeId, 'reviews', u.uid), payload);
+  } catch (err) {
+    handleFirestoreError(err, 'write', `restaurants/${placeId}/reviews/${u.uid}`);
+  }
+}
+
 window.MOTO_FIREBASE = {
   db,
   auth,
@@ -304,7 +376,11 @@ window.MOTO_FIREBASE = {
   setCatalogSoldOut,
   saveCatalogItem,
   deleteCatalogItem,
-  seedCatalog
+  seedCatalog,
+  fetchRestaurants,
+  addRestaurant,
+  fetchRestaurantReviews,
+  submitRestaurantReview
 };
 
 window.dispatchEvent(new CustomEvent('moto-firebase-ready'));

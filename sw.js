@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moto-zw-v7';
+const CACHE_NAME = 'moto-zw-v8';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -17,7 +17,13 @@ const CORE_ASSETS = [
   './assets/fashion-cap.jpg',
   './assets/perfume-oud.jpg',
   './assets/perfume-decant.jpg',
-  './assets/perfume-smoke.jpg'
+  './assets/perfume-smoke.jpg',
+  './assets/dine-courtyard.jpg',
+  './assets/dine-braai.jpg',
+  './assets/dine-cafe.jpg',
+  './assets/dine-rooftop.jpg',
+  './assets/dine-pizza.jpg',
+  './assets/dine-veranda.jpg'
 ];
 
 self.addEventListener('install', (event) => {

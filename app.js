@@ -224,6 +224,7 @@
     updateBadges();
     if (state.route === 'home') renderHome();
     if (state.route === 'shop') renderShop();
+    if (state.route === 'dine') renderDine();
     if (state.route === 'tickets') renderTickets();
     if (state.route === 'bag') renderBag();
     if (state.route === 'orders') renderOrders();
@@ -309,7 +310,7 @@
               <span class="hero-kicker-mark"></span>
               <span>NEXT LIVE EVENT · ${escapeHtml(heroEvent.dateLabel)}</span>
             </div>
-            <h1 class="editorial-h1 hero-title">Dress.<br/>Scent.<br/>Show.</h1>
+            <h1 class="editorial-h1 hero-title">Dress.<br/>Scent.<br/>Show. Dine.</h1>
             <div class="hero-sub-row">
               <div class="hero-meta">
                 ${escapeHtml(heroEvent.title)}<br/>
@@ -321,7 +322,7 @@
         </div>
       </article>
 
-      <div class="dept-strip" aria-label="Departments">
+      <div class="dept-strip is-four" aria-label="Departments">
         <button class="dept-cell" data-goto-shop="fashion" id="dept-fashion">
           <span class="dept-index">01</span>
           <span class="dept-name">Fashion</span>
@@ -336,6 +337,11 @@
           <span class="dept-index">03</span>
           <span class="dept-name">Tickets</span>
           <span class="dept-count">${ticketCount} SHOWS</span>
+        </button>
+        <button class="dept-cell" data-goto-route="dine" id="dept-dine">
+          <span class="dept-index">04</span>
+          <span class="dept-name">Dine</span>
+          <span class="dept-count">${(DATA.restaurants || []).length + (state.customRestaurants || []).length} SPOTS</span>
         </button>
       </div>
 
@@ -787,6 +793,9 @@
     });
     root.querySelectorAll('[data-goto-shop]').forEach((btn) => {
       btn.addEventListener('click', () => setRoute('shop', { shopFilter: btn.dataset.gotoShop }));
+    });
+    root.querySelectorAll('[data-goto-route]').forEach((btn) => {
+      btn.addEventListener('click', () => setRoute(btn.dataset.gotoRoute));
     });
   }
 
@@ -2004,8 +2013,617 @@
     render();
   }
 
+  /* =====================================================================
+     MOTO. DINE — Editorial Harare & Bulawayo Guide + Styled Google Map
+     ===================================================================== */
+  let dineMapInstance = null;
+  let mapsScriptPromise = null;
+  let mapsApiErrorMsg = '';
+
+  const MOTO_MAP_STYLE = [
+    { elementType: 'geometry', stylers: [{ color: '#f0ebe1' }] },
+    { elementType: 'labels.text.fill', stylers: [{ color: '#5d574f' }] },
+    { elementType: 'labels.text.stroke', stylers: [{ color: '#faf8f4' }] },
+    { featureType: 'poi.park', elementType: 'geometry.fill', stylers: [{ color: '#dfe3d5' }] },
+    { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#faf8f4' }] },
+    { featureType: 'road.arterial', elementType: 'geometry', stylers: [{ color: '#e6dfd0' }] },
+    { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#d8c9b0' }] },
+    { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#d5dce0' }] },
+    { featureType: 'poi.business', stylers: [{ visibility: 'off' }] }
+  ];
+
+  function getAllRestaurants() {
+    const base = DATA.restaurants || [];
+    const custom = state.customRestaurants || [];
+    const seen = new Set();
+    const out = [];
+    [...custom, ...base].forEach((r) => {
+      if (r && r.id && !seen.has(r.id)) {
+        seen.add(r.id);
+        out.push(r);
+      }
+    });
+    return out;
+  }
+
+  function getRestaurantReviews(spot) {
+    const seed = Array.isArray(spot.reviews) ? spot.reviews : [];
+    const localMap = (state.restaurantReviews || {})[spot.id] || [];
+    const byUid = new Map();
+    seed.forEach((r) => byUid.set(r.uid || r.author, r));
+    localMap.forEach((r) => byUid.set(r.uid || r.author, r));
+    return Array.from(byUid.values());
+  }
+
+  function getLocalRatingInfo(spot) {
+    const list = getRestaurantReviews(spot);
+    if (list.length === 0) return { avg: Number(spot.googleRating || 4.5).toFixed(1), count: 0 };
+    const sum = list.reduce((acc, r) => acc + Number(r.rating || 5), 0);
+    return { avg: (sum / list.length).toFixed(1), count: list.length };
+  }
+
+  function loadGoogleMapsScript() {
+    if (window.google && window.google.maps) return Promise.resolve();
+    if (mapsScriptPromise) return mapsScriptPromise;
+    if (!DATA.mapsClientKey) {
+      return Promise.reject(new Error('Maps API key is not configured.'));
+    }
+    mapsScriptPromise = new Promise((resolve, reject) => {
+      window.gm_authFailure = () => {
+        mapsApiErrorMsg = 'Google Maps authentication or referrer limit blocked this map load.';
+        reject(new Error(mapsApiErrorMsg));
+      };
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(DATA.mapsClientKey)}`;
+      s.async = true;
+      s.defer = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        mapsApiErrorMsg = 'Could not load Google Maps (offline or blocked). Showing list directions instead.';
+        reject(new Error(mapsApiErrorMsg));
+      };
+      document.head.appendChild(s);
+    });
+    return mapsScriptPromise;
+  }
+
+  function renderDine() {
+    const el = document.getElementById('view-dine');
+    if (!state.dineCity) state.dineCity = 'Harare';
+    if (!state.dineMode) state.dineMode = 'list';
+    if (!state.dineVibe) state.dineVibe = 'ALL';
+
+    const vibes = ['ALL', 'DATE NIGHT', 'BRAAI & GRILL', 'CAFES & WIFI', 'PRE-SHOW', 'LATE NIGHT', 'SOLAR'];
+    const citySpots = getAllRestaurants().filter((r) => r.city === state.dineCity);
+    const filtered = citySpots.filter((r) => {
+      if (state.dineVibe === 'ALL') return true;
+      return (r.vibes || []).includes(state.dineVibe);
+    });
+
+    const lead = state.dineMode === 'list' ? (filtered.find((r) => r.featured) || filtered[0]) : null;
+    const rest = lead ? filtered.filter((r) => r.id !== lead.id) : filtered;
+
+    el.innerHTML = `
+      <header class="dine-header">
+        <span class="mono-label">LOCAL TRUST GUIDE · ${escapeHtml(state.dineCity.toUpperCase())}</span>
+        <div class="dine-title-row">
+          <h1 class="editorial-h1 dine-headline">Eat Well.<br/>Rated Local.</h1>
+          <span class="mono-label" style="color:var(--accent);">${filtered.length} ${filtered.length === 1 ? 'SPOT' : 'SPOTS'}</span>
+        </div>
+      </header>
+
+      <div class="dine-controls">
+        <div class="seg-switch" role="group" aria-label="City selector">
+          <button class="seg-btn ${state.dineCity === 'Harare' ? 'is-active' : ''}" data-dine-city="Harare">HARARE</button>
+          <button class="seg-btn ${state.dineCity === 'Bulawayo' ? 'is-active' : ''}" data-dine-city="Bulawayo">BULAWAYO</button>
+        </div>
+        <div class="seg-switch" role="group" aria-label="View mode">
+          <button class="seg-btn ${state.dineMode === 'list' ? 'is-active' : ''}" data-dine-mode="list">LIST</button>
+          <button class="seg-btn ${state.dineMode === 'map' ? 'is-active' : ''}" data-dine-mode="map">MAP</button>
+        </div>
+      </div>
+
+      <div class="vibe-strip" role="tablist">
+        ${vibes.map((v) => `
+          <button class="vibe-tab ${state.dineVibe === v ? 'is-active' : ''}" data-dine-vibe="${v}" role="tab" aria-selected="${state.dineVibe === v}">${v}</button>
+        `).join('')}
+      </div>
+
+      ${state.dineMode === 'map' ? `
+        <div id="map-alert" class="map-error-banner" role="alert" ${mapsApiErrorMsg ? '' : 'hidden'}>${escapeHtml(mapsApiErrorMsg)}</div>
+        <div class="dine-map-wrap">
+          <div id="dine-map-canvas" class="dine-map-canvas"></div>
+          <div id="map-pin-preview" hidden></div>
+        </div>
+      ` : `
+        ${filtered.length === 0 ? `
+          <div class="page-pad">
+            <div class="empty-state">
+              <p style="margin:0;color:var(--ink-muted);">No spots match this vibe yet in ${escapeHtml(state.dineCity)}.</p>
+              <button class="btn-solid-sm" id="btn-reset-dine">SHOW ALL SPOTS</button>
+            </div>
+          </div>
+        ` : `
+          ${lead ? (() => {
+            const info = getLocalRatingInfo(lead);
+            return `
+              <button class="dine-lead" data-open-place="${lead.id}" type="button">
+                <div class="dine-lead-media">
+                  <img src="${escapeHtml(lead.image)}" alt="${escapeHtml(lead.name)}" />
+                  <span class="img-tag is-accent">MOTO. PICK · ${escapeHtml(lead.suburb.toUpperCase())}</span>
+                </div>
+                <div class="dine-lead-body">
+                  <div class="dine-lead-top">
+                    <span class="mono-label">${escapeHtml(lead.cuisine.toUpperCase())}</span>
+                    <div class="rating-ledger">
+                      <span class="rating-local">★ ${info.avg} LOCAL (${info.count})</span>
+                      <span class="rating-google">G ${Number(lead.googleRating || 4.5).toFixed(1)}</span>
+                    </div>
+                  </div>
+                  <h2 class="dine-lead-name">${escapeHtml(lead.name)}</h2>
+                  <p class="dine-lead-summary">${escapeHtml(lead.summary)}</p>
+                  <div class="dine-tags-row" style="margin-top:4px;">
+                    <span class="dine-chip is-power">⚡ ${escapeHtml(lead.power)}</span>
+                    <span class="dine-chip">AVG ${fmtPrice(lead.avgHeadUsd)} / HEAD</span>
+                    ${(lead.payments || []).slice(0, 2).map((p) => `<span class="dine-chip">${escapeHtml(p)}</span>`).join('')}
+                  </div>
+                </div>
+              </button>
+            `;
+          })() : ''}
+
+          <div class="dine-grid">
+            ${rest.map((spot) => {
+              const info = getLocalRatingInfo(spot);
+              return `
+                <button class="dine-card" data-open-place="${spot.id}" type="button">
+                  <div class="dine-card-media">
+                    <img src="${escapeHtml(spot.image)}" alt="${escapeHtml(spot.name)}" loading="lazy" />
+                  </div>
+                  <div class="dine-card-body">
+                    <span class="mono-label">${escapeHtml(spot.suburb.toUpperCase())}</span>
+                    <div class="dine-card-name">${escapeHtml(spot.name)}</div>
+                    <div class="dine-card-cuisine">${escapeHtml(spot.cuisine)}</div>
+                    <div class="dine-tags-row">
+                      <span class="dine-chip is-power">⚡ ${escapeHtml((spot.power || '').replace(' Backup', ''))}</span>
+                      ${spot.wifi ? '<span class="dine-chip">WI-FI</span>' : ''}
+                    </div>
+                    <div class="dine-card-foot">
+                      <span class="mono-val" style="font-size:0.74rem;font-weight:600;">${fmtPrice(spot.avgHeadUsd)} / head</span>
+                      <span class="mono-val" style="font-size:0.68rem;color:var(--accent);font-weight:600;">★ ${info.avg}</span>
+                    </div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        `}
+      `}
+
+      <section class="dine-suggest-bar" aria-label="Suggest a restaurant">
+        <div>
+          <span class="mono-label" style="color:var(--accent);">COMMUNITY POWERED</span>
+          <div style="font-family:var(--font-display);font-size:1.15rem;font-weight:600;margin-top:2px;">Know a spot we missed?</div>
+        </div>
+        <button class="btn-inv-outline" id="btn-suggest-spot" style="white-space:nowrap;">+ SUGGEST</button>
+      </section>
+    `;
+
+    el.querySelectorAll('[data-dine-city]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.dineCity = b.dataset.dineCity;
+        saveState();
+        renderDine();
+      });
+    });
+
+    el.querySelectorAll('[data-dine-mode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.dineMode = b.dataset.dineMode;
+        saveState();
+        renderDine();
+      });
+    });
+
+    el.querySelectorAll('[data-dine-vibe]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.dineVibe = b.dataset.dineVibe;
+        saveState();
+        renderDine();
+      });
+    });
+
+    el.querySelectorAll('[data-open-place]').forEach((b) => {
+      b.addEventListener('click', () => openRestaurantSheet(b.dataset.openPlace));
+    });
+
+    el.querySelector('#btn-reset-dine')?.addEventListener('click', () => {
+      state.dineVibe = 'ALL';
+      saveState();
+      renderDine();
+    });
+
+    el.querySelector('#btn-suggest-spot')?.addEventListener('click', openSuggestSpotModal);
+
+    if (state.dineMode === 'map') {
+      initDineMap(filtered);
+    }
+  }
+
+  function initDineMap(spots) {
+    const canvas = document.getElementById('dine-map-canvas');
+    const alertEl = document.getElementById('map-alert');
+    const preview = document.getElementById('map-pin-preview');
+    if (!canvas) return;
+
+    const cityCenter = state.dineCity === 'Bulawayo'
+      ? { lat: -20.185, lng: 28.602 }
+      : { lat: -17.795, lng: 31.055 };
+
+    loadGoogleMapsScript()
+      .then(() => {
+        if (!document.getElementById('dine-map-canvas')) return;
+        if (alertEl) alertEl.hidden = true;
+        dineMapInstance = new window.google.maps.Map(canvas, {
+          center: cityCenter,
+          zoom: 12,
+          styles: MOTO_MAP_STYLE,
+          disableDefaultUI: true,
+          zoomControl: true,
+          gestureHandling: 'greedy'
+        });
+
+        spots.forEach((spot) => {
+          const marker = new window.google.maps.Marker({
+            position: { lat: Number(spot.lat), lng: Number(spot.lng) },
+            map: dineMapInstance,
+            title: spot.name,
+            icon: {
+              path: window.google.maps.SymbolPath.CIRCLE,
+              scale: 9,
+              fillColor: '#C83E2B',
+              fillOpacity: 1,
+              strokeColor: '#FAF8F4',
+              strokeWeight: 2.5
+            }
+          });
+          marker.addListener('click', () => {
+            if (!preview) return;
+            const info = getLocalRatingInfo(spot);
+            preview.hidden = false;
+            preview.innerHTML = `
+              <button class="map-pin-card" data-map-open="${spot.id}" type="button" style="text-align:left;width:100%;">
+                <div class="map-pin-card-img"><img src="${escapeHtml(spot.image)}" alt="${escapeHtml(spot.name)}" /></div>
+                <div class="map-pin-card-body">
+                  <span class="mono-label">${escapeHtml(spot.suburb.toUpperCase())} · ★ ${info.avg}</span>
+                  <div style="font-family:var(--font-display);font-weight:700;font-size:1.05rem;line-height:1.1;">${escapeHtml(spot.name)}</div>
+                  <div class="mono-label" style="color:var(--accent);">${fmtPrice(spot.avgHeadUsd)} / head · VIEW &amp; REVIEWS →</div>
+                </div>
+              </button>
+            `;
+            preview.querySelector('[data-map-open]').addEventListener('click', () => openRestaurantSheet(spot.id));
+          });
+        });
+      })
+      .catch((err) => {
+        if (alertEl) {
+          alertEl.hidden = false;
+          alertEl.textContent = err.message || 'Map unavailable right now — switch to LIST view for all spots and Google Maps direction links.';
+        }
+      });
+  }
+
+  function openRestaurantSheet(placeId) {
+    const spot = getAllRestaurants().find((r) => r.id === placeId);
+    if (!spot) return;
+
+    const sheet = document.getElementById('detail-sheet');
+    const backdrop = document.getElementById('detail-backdrop');
+
+    const renderSheet = () => {
+      const reviews = getRestaurantReviews(spot);
+      const info = getLocalRatingInfo(spot);
+      const gMapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${spot.name}, ${spot.address}`)}`;
+
+      sheet.innerHTML = `
+        <div class="sheet-top">
+          <span class="mono-label">${escapeHtml(spot.city.toUpperCase())} / ${escapeHtml(spot.suburb.toUpperCase())}</span>
+          <button class="text-close-btn" id="btn-close-dine-sheet">CLOSE ✕</button>
+        </div>
+        <div class="sheet-scroll">
+          <div class="sheet-hero">
+            <img src="${escapeHtml(spot.image)}" alt="${escapeHtml(spot.name)}" />
+            <span class="img-tag ${spot.featured ? 'is-accent' : 'is-dark'}">${spot.featured ? 'MOTO. PICK' : escapeHtml(spot.suburb.toUpperCase())}</span>
+          </div>
+          <div class="sheet-body">
+            <div>
+              <div class="rating-ledger" style="margin-bottom:8px;">
+                <span class="rating-local">★ ${info.avg} LOCAL (${info.count})</span>
+                <span class="rating-google">GOOGLE ${Number(spot.googleRating || 4.5).toFixed(1)}</span>
+              </div>
+              <h2 class="editorial-h2" style="font-size:1.6rem;">${escapeHtml(spot.name)}</h2>
+              <div class="mono-label" style="margin-top:4px;">${escapeHtml(spot.cuisine)} · ${escapeHtml(spot.hours || '')}</div>
+            </div>
+
+            <p style="margin:0;font-size:0.86rem;line-height:1.5;color:var(--ink-muted);">${escapeHtml(spot.summary)}</p>
+
+            <div class="reality-grid">
+              <div class="reality-cell">
+                <span class="mono-label">POWER</span>
+                <span class="reality-val" style="color:var(--ok);">⚡ ${escapeHtml(spot.power)}</span>
+              </div>
+              <div class="reality-cell">
+                <span class="mono-label">AVG / HEAD</span>
+                <span class="reality-val mono-val">${fmtPrice(spot.avgHeadUsd)}</span>
+              </div>
+              <div class="reality-cell">
+                <span class="mono-label">PAYMENTS</span>
+                <span class="reality-val">${escapeHtml((spot.payments || []).join(' · '))}</span>
+              </div>
+              <div class="reality-cell">
+                <span class="mono-label">PARKING / WI-FI</span>
+                <span class="reality-val">${escapeHtml(spot.parking)}${spot.wifi ? ' · Wi-Fi' : ''}</span>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <a class="btn-outline" href="${gMapsUrl}" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;font-size:0.62rem;">OPEN IN MAPS →</a>
+              <a class="btn-whatsapp-sm" href="${waUrl(`Hi ${spot.name}, found you on MOTO. Dine — I’d like to check availability / book a table.`)}" target="_blank" rel="noopener" style="font-size:0.62rem;">WHATSAPP →</a>
+            </div>
+
+            <div style="border-top:1px solid var(--rule);padding-top:14px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="mono-label" style="color:var(--ink);">COMMUNITY REVIEWS (${reviews.length})</span>
+                <button class="btn-solid-sm" id="btn-write-review" style="padding:6px 10px;font-size:0.58rem;">+ DROP REVIEW</button>
+              </div>
+              ${reviews.length === 0
+                ? `<div class="mono-label">No community reviews yet — be the first.</div>`
+                : reviews.map((rv) => `
+                    <article class="review-item">
+                      <div class="review-head">
+                        <strong style="font-size:0.84rem;">${escapeHtml(rv.author)}</strong>
+                        <span class="review-stars">${'★'.repeat(Math.round(rv.rating || 5))}${'☆'.repeat(5 - Math.round(rv.rating || 5))}</span>
+                      </div>
+                      <div class="mono-label">${escapeHtml(rv.dateLabel || rv.date || '')}${rv.pricePaidUsd ? ` · PAID ${fmtPrice(rv.pricePaidUsd)}` : ''}</div>
+                      <p style="margin:2px 0 0;font-size:0.82rem;line-height:1.45;color:var(--ink);">${escapeHtml(rv.comment)}</p>
+                      ${(rv.tags || []).length > 0 ? `<div class="dine-tags-row">${rv.tags.map((t) => `<span class="dine-chip">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+                    </article>
+                  `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+
+      sheet.querySelector('#btn-close-dine-sheet').addEventListener('click', closeDetailSheet);
+      sheet.querySelector('#btn-write-review').addEventListener('click', () => openReviewModal(spot, renderSheet));
+    };
+
+    backdrop.hidden = false;
+    sheet.hidden = false;
+    syncBodyLock();
+    renderSheet();
+
+    // Hydrate live reviews from Firestore in the background
+    const fb = window.MOTO_FIREBASE;
+    if (fb?.fetchRestaurantReviews) {
+      fb.fetchRestaurantReviews(spot.id)
+        .then((cloudReviews) => {
+          if (cloudReviews && cloudReviews.length > 0) {
+            state.restaurantReviews = state.restaurantReviews || {};
+            state.restaurantReviews[spot.id] = cloudReviews;
+            saveState();
+            if (!sheet.hidden) renderSheet();
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function openReviewModal(spot, onSaved) {
+    const tagOptions = ['Backup Power', 'Fast Wi-Fi', 'Good Portions', 'Takes EcoCash', 'Takes InnBucks', 'Safe Parking', 'Great Vibe', 'Slow Service'];
+    let rating = 5;
+    let selectedTags = new Set();
+
+    openModal(`
+      <div class="sheet-top">
+        <span class="mono-label">REVIEW · ${escapeHtml(spot.name)}</span>
+        <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
+      </div>
+      <div class="sheet-body" style="gap:12px;">
+        <div>
+          <div class="option-group-label">Your Rating</div>
+          <div class="star-picker">
+            ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-pick-btn ${n === rating ? 'is-active' : ''}" data-pick-star="${n}">${n} ★</button>`).join('')}
+          </div>
+        </div>
+        <div class="field-stack">
+          <label class="option-group-label" for="rev-price">Approx. Spend Per Head (USD, optional)</label>
+          <input id="rev-price" class="field-input mono-val" type="number" min="1" placeholder="e.g. 15" />
+        </div>
+        <div>
+          <div class="option-group-label">Trust Tags</div>
+          <div class="option-row">
+            ${tagOptions.map((t) => `<button type="button" class="opt-btn" data-rev-tag="${escapeHtml(t)}" style="padding:6px 9px;font-size:0.62rem;">${escapeHtml(t)}</button>`).join('')}
+          </div>
+        </div>
+        <div class="field-stack">
+          <label class="option-group-label" for="rev-comment">Honest Note</label>
+          <textarea id="rev-comment" class="field-input" rows="3" placeholder="How was the food, service, power, and vibe?"></textarea>
+        </div>
+        <button class="btn-accent" id="btn-submit-review" style="width:100%;">POST COMMUNITY REVIEW</button>
+      </div>
+    `);
+
+    const panel = document.getElementById('modal-panel');
+    panel.querySelectorAll('[data-pick-star]').forEach((b) => {
+      b.addEventListener('click', () => {
+        rating = Number(b.dataset.pickStar);
+        panel.querySelectorAll('[data-pick-star]').forEach((x) => x.classList.toggle('is-active', Number(x.dataset.pickStar) === rating));
+      });
+    });
+    panel.querySelectorAll('[data-rev-tag]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const tag = b.dataset.revTag;
+        if (selectedTags.has(tag)) selectedTags.delete(tag);
+        else selectedTags.add(tag);
+        b.classList.toggle('is-active', selectedTags.has(tag));
+      });
+    });
+
+    panel.querySelector('#btn-submit-review').addEventListener('click', async () => {
+      const comment = panel.querySelector('#rev-comment').value.trim();
+      const priceVal = Number(panel.querySelector('#rev-price').value) || null;
+      if (comment.length < 4) {
+        showToast('Write a quick honest note first');
+        return;
+      }
+
+      const fb = window.MOTO_FIREBASE;
+      let user = fb?.auth?.currentUser || null;
+      if (!user && fb?.signInGoogle) {
+        user = await handleSignIn();
+      }
+
+      const nowLabel = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+      const reviewObj = {
+        uid: user?.uid || 'local-guest',
+        author: user?.displayName || 'Local Diner',
+        rating,
+        pricePaidUsd: priceVal,
+        tags: Array.from(selectedTags),
+        comment,
+        dateLabel: nowLabel
+      };
+
+      state.restaurantReviews = state.restaurantReviews || {};
+      const list = (state.restaurantReviews[spot.id] || []).filter((r) => r.uid !== reviewObj.uid);
+      list.unshift(reviewObj);
+      state.restaurantReviews[spot.id] = list;
+      saveState();
+
+      if (user && fb?.submitRestaurantReview) {
+        fb.submitRestaurantReview(spot.id, reviewObj).catch((err) => console.error('Review sync failed:', err));
+      }
+
+      closeModal();
+      showToast('Review posted! Thanks for helping the community.');
+      onSaved?.();
+      if (state.route === 'dine') renderDine();
+    });
+  }
+
+  function openSuggestSpotModal() {
+    openModal(`
+      <div class="sheet-top">
+        <span class="mono-label">SUGGEST A SPOT</span>
+        <button class="text-close-btn" data-close-modal>CLOSE ✕</button>
+      </div>
+      <div class="sheet-body" style="gap:10px;">
+        <div class="field-stack">
+          <label class="option-group-label" for="sug-city">City</label>
+          <select id="sug-city" class="field-select">
+            <option value="Harare" ${state.dineCity === 'Harare' ? 'selected' : ''}>Harare</option>
+            <option value="Bulawayo" ${state.dineCity === 'Bulawayo' ? 'selected' : ''}>Bulawayo</option>
+          </select>
+        </div>
+        <div class="field-stack">
+          <label class="option-group-label" for="sug-name">Restaurant / Cafe Name</label>
+          <input id="sug-name" class="field-input" type="text" placeholder="e.g. Amanzi Restaurant" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="field-stack">
+            <label class="option-group-label" for="sug-suburb">Suburb</label>
+            <input id="sug-suburb" class="field-input" type="text" placeholder="e.g. Chisipite" />
+          </div>
+          <div class="field-stack">
+            <label class="option-group-label" for="sug-avg">Avg $/Head</label>
+            <input id="sug-avg" class="field-input mono-val" type="number" min="2" value="15" />
+          </div>
+        </div>
+        <div class="field-stack">
+          <label class="option-group-label" for="sug-cuisine">Cuisine / Style</label>
+          <input id="sug-cuisine" class="field-input" type="text" placeholder="e.g. Braai & Cocktail Garden" />
+        </div>
+        <div class="field-stack">
+          <label class="option-group-label" for="sug-power">Power Backup</label>
+          <select id="sug-power" class="field-select">
+            <option value="Full Solar + Gen">Full Solar + Generator</option>
+            <option value="Full Solar">Full Solar</option>
+            <option value="Generator Backup">Generator Backup</option>
+            <option value="Unknown">Unknown</option>
+          </select>
+        </div>
+        <button class="btn-accent" id="btn-submit-spot" style="width:100%;">ADD TO ${escapeHtml(state.dineCity.toUpperCase())} GUIDE</button>
+      </div>
+    `);
+
+    const panel = document.getElementById('modal-panel');
+    panel.querySelector('#btn-submit-spot').addEventListener('click', async () => {
+      const city = panel.querySelector('#sug-city').value;
+      const name = panel.querySelector('#sug-name').value.trim();
+      const suburb = panel.querySelector('#sug-suburb').value.trim();
+      const avgHeadUsd = Number(panel.querySelector('#sug-avg').value) || 12;
+      const cuisine = panel.querySelector('#sug-cuisine').value.trim() || 'Local Dining';
+      const power = panel.querySelector('#sug-power').value;
+      if (!name || !suburb) {
+        showToast('Enter restaurant name and suburb');
+        return;
+      }
+
+      const fb = window.MOTO_FIREBASE;
+      let user = fb?.auth?.currentUser || null;
+      if (!user && fb?.signInGoogle) {
+        user = await handleSignIn();
+      }
+
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24);
+      const baseCoords = city === 'Bulawayo'
+        ? { lat: -20.18 + (Math.random() - 0.5) * 0.04, lng: 28.60 + (Math.random() - 0.5) * 0.04 }
+        : { lat: -17.80 + (Math.random() - 0.5) * 0.05, lng: 31.05 + (Math.random() - 0.5) * 0.05 };
+
+      const spot = {
+        id: `place-${city === 'Bulawayo' ? 'byo' : 'hre'}-${slug}-${Math.floor(10 + Math.random() * 89)}`,
+        city,
+        suburb,
+        name,
+        cuisine,
+        image: city === 'Bulawayo' ? './assets/dine-veranda.jpg' : './assets/dine-courtyard.jpg',
+        featured: false,
+        avgHeadUsd,
+        googleRating: 4.5,
+        lat: Number(baseCoords.lat.toFixed(5)),
+        lng: Number(baseCoords.lng.toFixed(5)),
+        hours: 'Daily · 10:00–22:00',
+        power,
+        payments: ['USD Cash', 'EcoCash'],
+        parking: 'On-Site',
+        wifi: true,
+        whatsapp: '263717242424',
+        vibes: ['DATE NIGHT', 'SOLAR'],
+        address: `${suburb}, ${city}`,
+        summary: `Community-submitted spot in ${suburb}, ${city}. Leave a review to help locals know what’s good.`,
+        reviews: []
+      };
+
+      state.customRestaurants = [spot, ...(state.customRestaurants || [])];
+      state.dineCity = city;
+      state.dineVibe = 'ALL';
+      saveState();
+
+      if (user && fb?.addRestaurant) {
+        fb.addRestaurant(spot).catch((err) => console.error('Spot sync failed:', err));
+      }
+
+      closeModal();
+      setRoute('dine');
+      showToast(`Added ${name} to ${city}!`);
+    });
+  }
+
   /* ---------- Global Wire-Up & PWA Service Worker ---------- */
   document.getElementById('btn-brand-home').addEventListener('click', () => setRoute('home'));
+  document.getElementById('btn-open-orders')?.addEventListener('click', () => setRoute('orders'));
+  document.getElementById('btn-footer-orders')?.addEventListener('click', () => setRoute('orders'));
   document.getElementById('btn-open-search').addEventListener('click', openSearch);
   document.getElementById('btn-close-search').addEventListener('click', closeSearch);
   document.getElementById('search-backdrop').addEventListener('click', closeSearch);
