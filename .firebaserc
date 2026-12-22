@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "flash-kaleidoscope-88spf",
+    "production": "flash-kaleidoscope-88spf"
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "database": "moto-db",
+  "projectId": "flash-kaleidoscope-88spf",
+  "region": "europe-west2",
+  "collections": {
+    "catalog": {
+      "description": "MOTO. own-stock storefront items (fashion, perfumes, concert tickets). Public read; admin write.",
+      "documentId": "itemId (e.g. fash-jacket, perf-oud, evt-courtyard)",
+      "fields": {
+        "id": "string (required, <= 80)",
+        "kind": "string enum: fashion | perfume | ticket",
+        "category": "string enum: fashion | perfumes | tickets",
+        "sku": "string (required, <= 32)",
+        "title": "string (required, <= 160)",
+        "subtitle": "string (optional, <= 200)",
+        "image": "string (required, <= 500)",
+        "priceUsd": "number (required, >= 0, <= 100000)",
+        "stock": "number (required, >= 0, <= 100000)",
+        "soldOut": "bool (required)",
+        "updatedAt": "timestamp (optional)"
+      }
+    },
+    "orders": {
+      "description": "Customer orders (split digital tickets + physical goods). Owner or admin read; admin advances status.",
+      "documentId": "orderId (e.g. ORD-2741)",
+      "fields": {
+        "id": "string (required, <= 40)",
+        "ownerId": "string (required, immutable, == auth.uid on create)",
+        "customer": "string (required, <= 120)",
+        "phone": "string (required, <= 32)",
+        "fulfillment": "string (required, <= 160)",
+        "payment": "string (required, <= 60)",
+        "status": "string enum: Confirmed | Packed | Out for Delivery | Delivered",
+        "totalUsd": "number (required, >= 0, <= 100000)",
+        "dateLabel": "string (required, <= 40)",
+        "items": "list (required, 1..50 items)",
+        "createdAt": "timestamp (required, immutable)"
+      }
+    },
+    "tickets": {
+      "description": "Single-scan QR concert passes bound to ownerId and phone number. Admin gate scanner marks used=true.",
+      "documentId": "ticketCode (e.g. MOTO-CRT-8F42)",
+      "fields": {
+        "code": "string (required, immutable, <= 40)",
+        "ownerId": "string (required, immutable, == auth.uid on create)",
+        "eventId": "string (required, immutable, <= 80)",
+        "eventTitle": "string (required, immutable, <= 160)",
+        "tier": "string (required, immutable, <= 80)",
+        "holder": "string (required, <= 120)",
+        "phone": "string (required, <= 32)",
+        "dateLabel": "string (required, immutable, <= 60)",
+        "venue": "string (required, immutable, <= 160)",
+        "purchasedAt": "string (required, immutable, <= 40)",
+        "used": "bool (required, false on create)",
+        "usedAt": "string or null (required, null on create, <= 40)",
+        "createdAt": "timestamp (required, immutable)"
+      }
+    },
+    "users": {
+      "description": "Lightweight non-PII user profile.",
+      "documentId": "userId (== auth.uid)",
+      "fields": {
+        "uid": "string (required, immutable, == auth.uid)",
+        "displayName": "string (required, <= 120)",
+        "photoURL": "string or null (optional, <= 500)",
+        "role": "string (required, immutable for non-admins, == 'customer' on create)"
+      }
+    }
+  }
+}

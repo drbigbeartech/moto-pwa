@@ -1,9 +1,10 @@
-const CACHE_NAME = 'moto-zw-v1';
+const CACHE_NAME = 'moto-zw-v2';
 const CORE_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './data.js',
+  './firebase-client.js',
   './app.js',
   './manifest.webmanifest',
   './assets/icon.svg',

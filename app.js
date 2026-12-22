@@ -622,10 +622,28 @@
   /* ---------- VIEW: ORDERS & OWNER TOOLS ---------- */
   function renderOrders() {
     const el = document.getElementById('view-orders');
+    const fb = window.MOTO_FIREBASE;
+    const user = fb?.auth?.currentUser || null;
+    const isAdmin = fb?.isAdminUser ? fb.isAdminUser(user) : false;
+
     el.innerHTML = `
       <div class="page-pad">
-        <span class="mono-label">HISTORY &amp; DISPATCH</span>
-        <h1 class="editorial-h1" style="font-size:2rem;margin-top:4px;">Orders</h1>
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;">
+          <div>
+            <span class="mono-label">HISTORY &amp; DISPATCH</span>
+            <h1 class="editorial-h1" style="font-size:2rem;margin-top:4px;">Orders</h1>
+          </div>
+          ${user
+            ? `<button class="btn-outline" id="btn-auth-signout" style="padding:7px 10px;font-size:0.6rem;">SIGN OUT</button>`
+            : `<button class="btn-solid-sm" id="btn-auth-signin" style="padding:8px 12px;font-size:0.6rem;">GOOGLE SIGN-IN</button>`}
+        </div>
+
+        <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--rule-soft);background:var(--bg-surface);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span class="mono-label" style="color:var(--ink);">
+            ${user ? `SYNCED · ${escapeHtml(user.email)}${isAdmin ? ' (ADMIN)' : ''}` : 'PREVIEW MODE · SIGN IN TO SYNC FIRESTORE'}
+          </span>
+          <span class="mono-label" style="color:${user ? 'var(--ok)' : 'var(--accent)'};">${user ? 'LIVE' : 'LOCAL'}</span>
+        </div>
 
         ${
           state.orders.length === 0
@@ -635,7 +653,7 @@
                   <div class="order-head">
                     <div>
                       <div class="mono-val" style="font-weight:600;font-size:0.82rem;">${escapeHtml(o.id)}</div>
-                      <div class="mono-label">${escapeHtml(o.date)} · ${escapeHtml(o.payment)}</div>
+                      <div class="mono-label">${escapeHtml(o.date || o.dateLabel || '')} · ${escapeHtml(o.payment)}</div>
                     </div>
                     <span class="order-status-pill ${o.status === 'Delivered' ? 'is-delivered' : ''}">${escapeHtml(o.status)}</span>
                   </div>
@@ -653,7 +671,7 @@
         }
 
         <section class="owner-banner" aria-label="Owner Tools">
-          <span class="mono-label">OWNER CONSOLE · OWN STOCK</span>
+          <span class="mono-label">OWNER CONSOLE · FIRESTORE (moto-db)</span>
           <div style="font-family:var(--font-display);font-size:1.35rem;font-weight:600;line-height:1.1;">
             Manage drops &amp; scan tickets at the gate.
           </div>
@@ -661,12 +679,48 @@
             <button class="btn-inv-outline" id="btn-owner-scanner">GATE SCANNER</button>
             <button class="btn-inv-outline" id="btn-owner-inventory">STOCK &amp; ORDERS</button>
           </div>
+          ${isAdmin ? `<button class="btn-accent" id="btn-seed-catalog" style="width:100%;">SYNC CATALOG TO FIRESTORE</button>` : ''}
         </section>
       </div>
     `;
 
+    el.querySelector('#btn-auth-signin')?.addEventListener('click', handleSignIn);
+    el.querySelector('#btn-auth-signout')?.addEventListener('click', async () => {
+      await fb.signOutUser();
+      showToast('Signed out');
+      renderCurrentView();
+    });
+    el.querySelector('#btn-seed-catalog')?.addEventListener('click', async () => {
+      try {
+        await fb.seedCatalog(DATA.items);
+        showToast('Catalog synced to Firestore!');
+      } catch (err) {
+        console.error(err);
+        showToast('Sync failed — check console');
+      }
+    });
     el.querySelector('#btn-owner-scanner').addEventListener('click', () => openScannerModal(''));
     el.querySelector('#btn-owner-inventory').addEventListener('click', openInventoryModal);
+  }
+
+  async function handleSignIn() {
+    const fb = window.MOTO_FIREBASE;
+    if (!fb) {
+      showToast('Firebase loading, try again');
+      return null;
+    }
+    try {
+      const user = await fb.signInGoogle();
+      if (user) {
+        showToast(`Signed in as ${user.displayName || user.email}`);
+        renderCurrentView();
+      }
+      return user;
+    } catch (err) {
+      console.error('Sign-in error:', err);
+      showToast('Sign-in cancelled or blocked');
+      return null;
+    }
   }
 
   /* ---------- Common View Bindings ---------- */
@@ -1038,17 +1092,27 @@
           }
         });
 
-        state.orders.unshift({
+        const newOrder = {
           id: orderId,
           date: nowLabel,
-          status: hasPhysical ? 'Confirmed' : 'Delivered',
+          status: 'Confirmed',
           fulfillment: hasPhysical ? deliveryObj.label : 'Instant QR Wallet Delivery',
           payment: paymentMethod,
           customer: cleanName,
           phone: cleanPhone,
           totalUsd: total,
           items: state.bag.map((l) => ({ title: `${l.title} (${l.variant})`, qty: l.qty, kind: l.kind }))
-        });
+        };
+        state.orders.unshift(newOrder);
+
+        // Sync live to Firestore (moto-db) if signed in
+        const fb = window.MOTO_FIREBASE;
+        if (fb?.auth?.currentUser) {
+          fb.createOrder(newOrder).catch((err) => console.error('Order sync failed:', err));
+          generatedTickets.forEach((tkt) => {
+            fb.createTicket(tkt).catch((err) => console.error('Ticket sync failed:', err));
+          });
+        }
 
         state.bag = [];
         state.hasPlacedOrder = true;
@@ -1165,6 +1229,10 @@
       }
       tkt.holder = name;
       tkt.phone = phone;
+      const fb = window.MOTO_FIREBASE;
+      if (fb?.auth?.currentUser) {
+        fb.transferTicket(code, name, phone).catch((err) => console.error('Transfer sync failed:', err));
+      }
       saveState();
       closeModal();
       renderTickets();
@@ -1206,6 +1274,10 @@
       const timeNow = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
       tkt.used = true;
       tkt.usedAt = timeNow;
+      const fb = window.MOTO_FIREBASE;
+      if (fb?.isAdminUser && fb.isAdminUser()) {
+        fb.markTicketUsed(tkt.code, timeNow).catch((err) => console.error('Gate scan sync failed:', err));
+      }
       saveState();
       if (state.route === 'tickets') renderTickets();
       updateBadges();
@@ -1254,10 +1326,17 @@
       panel.querySelectorAll('[data-toggle-sold]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const id = btn.dataset.toggleSold;
+          let nowSoldOut = false;
           if (isSoldOut(id)) {
             state.soldOutIds = state.soldOutIds.filter((x) => x !== id);
+            nowSoldOut = false;
           } else {
             state.soldOutIds.push(id);
+            nowSoldOut = true;
+          }
+          const fb = window.MOTO_FIREBASE;
+          if (fb?.isAdminUser && fb.isAdminUser()) {
+            fb.setCatalogSoldOut(id, nowSoldOut).catch((err) => console.error('Stock sync failed:', err));
           }
           saveState();
           renderCurrentView();
@@ -1272,6 +1351,10 @@
           if (!o) return;
           const idx = flow.indexOf(o.status);
           o.status = flow[Math.min(idx + 1, flow.length - 1)];
+          const fb = window.MOTO_FIREBASE;
+          if (fb?.isAdminUser && fb.isAdminUser()) {
+            fb.updateOrderStatus(o.id, o.status).catch((err) => console.error('Status sync failed:', err));
+          }
           saveState();
           renderCurrentView();
           render();
@@ -1338,6 +1421,60 @@
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     });
   }
+
+  /* ---------- Firebase Auth & Firestore (moto-db) Live Sync ---------- */
+  let unsubUserData = null;
+
+  function initFirebaseBridge() {
+    const fb = window.MOTO_FIREBASE;
+    if (!fb || fb._initialized) return;
+    fb._initialized = true;
+
+    // Pull public catalog soldOut flags without requiring sign-in
+    fb.fetchCatalogSnapshot()
+      .then((docs) => {
+        if (Array.isArray(docs) && docs.length > 0) {
+          state.soldOutIds = docs.filter((d) => d.soldOut === true).map((d) => d.id);
+          saveState();
+          renderCurrentView();
+        }
+      })
+      .catch(() => {
+        // Keep local catalog snapshot gracefully if offline or empty
+      });
+
+    fb.onAuthStateChanged((user) => {
+      if (unsubUserData) {
+        unsubUserData();
+        unsubUserData = null;
+      }
+      if (!user) {
+        renderCurrentView();
+        return;
+      }
+      unsubUserData = fb.subscribeUserData(user, {
+        onOrders: (cloudOrders) => {
+          if (cloudOrders.length > 0) {
+            state.orders = cloudOrders;
+            saveState();
+            if (state.route === 'orders') renderOrders();
+          }
+        },
+        onTickets: (cloudTickets) => {
+          if (cloudTickets.length > 0) {
+            state.tickets = cloudTickets;
+            saveState();
+            updateBadges();
+            if (state.route === 'tickets') renderTickets();
+          }
+        }
+      });
+      renderCurrentView();
+    });
+  }
+
+  window.addEventListener('moto-firebase-ready', initFirebaseBridge);
+  initFirebaseBridge();
 
   /* Initial render */
   setRoute(state.route || 'home');
